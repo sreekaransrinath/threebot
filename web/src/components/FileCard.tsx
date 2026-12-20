@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { FileX2 } from "lucide-react";
 import { FILE_CARD_COLORS, cachedFileSize, fileSizeFromHead, formatSize, type FileGlyphKind } from "../lib/fileCards";
 import { workspaceFileSnapshot, type WorkspaceSnapshot } from "../lib/fileSnapshots";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
@@ -161,20 +162,20 @@ export function FileCard({ name, detail, kind, onOpen, buttonRef, workspacePath,
   const unavailable = asset.kind === "unavailable";
   const subtitle = unavailable ? "Unavailable" : asset.size !== null ? formatSize(asset.size) ?? detail : detail;
   return (
-    <div ref={root} className="group relative flex h-[72px] w-[355px] min-w-0 max-w-full items-center gap-[10px] rounded-[18px] border-[0.5px] border-file-card-border bg-file-card-bg pr-6 pl-[15.5px]">
-      <button type="button" ref={buttonRef} onClick={onOpen} aria-label={`Open ${name}`} title={name}
-        className="flex min-w-0 flex-1 items-center gap-[10px] rounded-xl text-left focus-visible:outline-2 focus-visible:outline-accent">
-        <FileGlyph kind={kind} />
+    <div ref={root} title={unavailable ? name : undefined} className={`flex h-[72px] w-[355px] min-w-0 max-w-full items-center gap-[10px] rounded-[18px] pr-3 pl-[15.5px] ${unavailable
+      ? "cursor-default border border-dashed border-fg/30 bg-fg/[0.025] text-fg/85"
+      : "border-[0.5px] border-file-card-border bg-file-card-bg"}`}>
+      <button type="button" ref={buttonRef} disabled={unavailable} onClick={onOpen} aria-label={unavailable ? `${name}, ${subtitle}` : `Open ${name}`} title={name}
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-[10px] rounded-xl text-left enabled:hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none">
+        {unavailable
+          ? <span className="grid w-[41px] shrink-0 place-items-center text-muted"><FileX2 size={26} strokeWidth={1.6} aria-hidden="true" /></span>
+          : <FileGlyph kind={kind} />}
         <span className="min-w-0">
           <span className="block truncate text-[15px] leading-5">{name}</span>
           <span className="mt-[2px] block truncate text-[13px] leading-4 text-muted">{subtitle}</span>
         </span>
       </button>
-      {children && (
-        <span className="pointer-events-none ml-auto grid w-[18px] shrink-0 place-items-center opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-          {children}
-        </span>
-      )}
+      {children}
     </div>
   );
 }

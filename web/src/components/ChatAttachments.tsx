@@ -114,21 +114,26 @@ function Attachment({ attachment, onOpen, owner, threadId }: { threadId?: string
   const { ref, open, viewer } = useOpenImage(attachment.fileKind === "image" ? { scopeThreadId: threadId, key: `attachment:${attachment.id}`, alt: attachment.name, name: attachment.name,
     resource: { _tag: "attachment", attachmentId: attachment.id, disposition: "inline" }, download: { _tag: "attachment", attachmentId: attachment.id, disposition: "attachment" } } : null);
   const { name, detail } = presentation(attachment);
+  const DownloadIcon = downloadState === "preparing" ? LoaderCircle : image ? Download : CloudDownload;
+  const downloadButton = (
+    <button type="button" onClick={download} disabled={downloadState === "preparing"} aria-label={`Download ${name}`} title={`Download ${name}`}
+      className={clsx(
+        "grid size-9 shrink-0 place-items-center rounded-full text-muted hover:text-fg hover:inset-ring hover:inset-ring-fg/60 focus-visible:outline-2 focus-visible:outline-fg disabled:opacity-50 pointer-coarse:size-11",
+        image ? "absolute right-1 bottom-1 border border-line bg-elevated hover:bg-chat focus-visible:-outline-offset-4"
+          : "hover:bg-hover focus-visible:outline-offset-2",
+      )}>
+      <DownloadIcon size={image ? 15 : 18} aria-hidden="true" className={downloadState === "preparing" ? "motion-safe:animate-spin" : undefined} />
+    </button>
+  );
   return <div className="min-w-0 max-w-full">
-    {image ? <div className="chat-attachment group relative flex min-w-0 max-w-full items-center gap-1 rounded-2xl">
+    {image ? <div className="chat-attachment relative flex min-w-0 max-w-full items-center gap-1 rounded-2xl">
       <button type="button" ref={ref} onClick={open} aria-label={`Open ${attachment.name}`} title={attachment.name} className="min-w-0 overflow-hidden rounded-2xl text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent">
         <img src={thumbnail} alt={attachment.name} onError={() => setThumbnail(null)} className="chat-attachment-image max-h-56 max-w-[260px] rounded-2xl border border-line object-cover" />
       </button>
-      <button type="button" onClick={download} disabled={downloadState === "preparing"} aria-label={`Download ${attachment.name}`} title={`Download ${attachment.name}`}
-        className="absolute right-1 bottom-1 grid size-9 shrink-0 place-items-center rounded-full border border-line bg-elevated/90 text-muted hover:bg-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">
-        {downloadState === "preparing" ? <LoaderCircle size={15} aria-hidden="true" className="animate-spin" /> : <Download size={15} aria-hidden="true" />}
-      </button>
+      {downloadButton}
     </div>
       : <FileCard name={name} detail={detail} kind={fileGlyphKind(attachment.name)} onOpen={attachment.fileKind === "image" ? open : onOpen} buttonRef={ref}>
-        <button type="button" onClick={download} disabled={downloadState === "preparing"} aria-label={`Download ${attachment.name}`} title={`Download ${attachment.name}`}
-          className="grid size-[18px] place-items-center rounded-full text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">
-          {downloadState === "preparing" ? <LoaderCircle size={18} aria-hidden="true" className="animate-spin" /> : <CloudDownload size={18} aria-hidden="true" />}
-        </button>
+        {downloadButton}
       </FileCard>}
     {downloadState === "error" && <p role="alert" className="px-2 pt-1 text-[12px] text-muted">Couldn't download. Try again.</p>}
     {viewer}
