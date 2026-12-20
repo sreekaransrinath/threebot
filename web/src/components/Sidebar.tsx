@@ -767,6 +767,7 @@ function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => v
         {
           label: t("common.signOut"),
           icon: <LogOut size={14} />,
+          danger: true,
           onSelect: async () => {
             const target = await signOutTarget();
             // What this device kept is readable without a password: forget it before the session goes.

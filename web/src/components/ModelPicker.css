@@ -30,21 +30,11 @@ html .bot-modal-backdrop.model-picker-backdrop.is-anchored > [data-bot-modal].mo
   margin: 0 !important;
   border-radius: 16px;
 }
-/* Touch tablets and narrow windows match the phone-sheet rules; a popover keeps its own edges, surface and motion. */
+/* Touch tablets and narrow windows match the phone-sheet rules; a popover keeps its own header. */
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
-  html .bot-modal-backdrop.model-picker-backdrop.is-anchored > [data-bot-modal].model-picker {
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    background: var(--bg-elevated);
-    box-shadow: var(--shadow-pop);
-    animation: pop-in 160ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
-  }
   html .model-picker-backdrop.is-anchored .model-picker .bot-modal-header { min-height: 44px; padding: 0 8px 0 16px; gap: 8px; border-bottom: 1px solid var(--border); }
   html .model-picker-backdrop.is-anchored .model-picker .bot-modal-dismiss { width: 44px; height: 44px; border: 0; background: transparent; order: 5; }
   html .model-picker-backdrop.is-anchored .model-picker .bot-modal-title { font-size: 13.5px; font-weight: 600; }
-}
-@media (prefers-reduced-motion: reduce) {
-  html .bot-modal-backdrop.model-picker-backdrop.is-anchored > [data-bot-modal].model-picker { animation: none; }
 }
 
 /* Phones: a rounded sheet from the bottom edge, a steady height so filtering never makes it jump. */
@@ -470,7 +460,7 @@ html .bot-modal-backdrop.model-picker-backdrop.is-anchored > [data-bot-modal].mo
   .model-tab { padding-inline: 14px; font-size: 13px; }
   .model-row { min-height: 48px; }
   .model-star { width: 44px; height: 44px; }
-  .mp-signin { min-height: 40px; padding-inline: 12px; }
+  .mp-signin { min-height: 44px; padding-inline: 12px; }
   .mp-seg > button { height: 44px; font-size: 13px; }
   .mp-flag { height: 44px; padding-inline: 14px; font-size: 13px; }
   .model-account-action, .mp-add { min-height: 44px; }

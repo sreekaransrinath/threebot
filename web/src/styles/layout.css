@@ -19,8 +19,75 @@
   .details-tab[aria-selected="false"] .details-tab-label { display: none; }
 }
 
+@keyframes popover-scale-in {
+  from { transform: scale(0.97); }
+  to { transform: none; }
+}
+
+/* Never fade text over the content behind a menu. Some dark palettes only
+   supply an edge in --shadow-pop, so give the panel a soft cast shadow too. */
+.app-menu,
+.chat-attachment-menu,
+.chat-message-action-menu:not([data-mobile="true"]),
+.pop-in[role="menu"],
+.chat-selection-bar[role="toolbar"],
+.pop-in[role="listbox"],
+.pop-in[data-popover],
+.side-chats-popover.pop-in,
+.context-meter-popover,
+.help-tip-popover,
+.update-popover,
+.model-picker-backdrop.is-anchored > [data-bot-modal].model-picker {
+  background: var(--bg-elevated);
+  color: var(--fg);
+  border: 0.5px solid color-mix(in srgb, var(--fg) 51%, var(--bg-elevated));
+  box-shadow: var(--shadow-pop), 0 8px 20px -8px color-mix(in srgb, var(--overlay) 40%, transparent);
+  animation: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-attachment-menu.pop-in,
+  .pop-in[role="menu"],
+  .pop-in[role="listbox"],
+  .pop-in[data-popover],
+  .side-chats-popover.pop-in,
+  .context-meter-popover.pop-in,
+  .update-popover.pop-in,
+  .model-picker-backdrop.is-anchored > [data-bot-modal].model-picker.pop-in {
+    animation: popover-scale-in 120ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+}
+
 .app-menu { max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }
 .app-menu-item > span:first-child { flex: none; }
+.app-menu-item, .chat-attachment-menu > [role="menuitem"], .pop-in[data-popover] > button { min-height: 36px; }
+
+/* Pull the warning colour toward the palette ink to keep it legible on both
+   light and dark highlights, including menus inside approval cards. */
+[role="menuitem"].text-danger { color: color-mix(in srgb, var(--danger) 65%, var(--fg)); }
+@media (hover: hover) {
+  .app-menu-item:enabled:hover { background: var(--bg-hover); }
+}
+[role="menu"] [role="menuitem"]:not(:disabled):focus-visible,
+.pop-in[data-popover] > button:focus-visible,
+.side-chats-popover .side-chat-row:focus-visible,
+.model-picker .model-row:focus-visible,
+.pop-in[role="listbox"] > [aria-selected="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  background: var(--bg-hover);
+}
+[role="menu"] [role="menuitem"]:not(:disabled):active,
+.pop-in[data-popover] > button:active { background: var(--bg-active); }
+
+@media (pointer: coarse) {
+  [role="menu"] [role="menuitem"],
+  .pop-in[role="menu"] [role="group"] > button,
+  .pop-in[data-popover] > button,
+  .side-chats-popover button,
+  .chat-selection-bar .chat-selection-actions > button,
+  .update-popover button { min-height: 44px; }
+}
 
 .resizing-columns, .resizing-columns * { cursor: col-resize !important; user-select: none !important; }
 .column-divider:focus-visible > span { background: color-mix(in srgb, var(--accent) 30%, transparent); }
