@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
+import { useT } from "../i18n";
+import { t3 } from "../lib/t3";
 import { api, type SetupStatus } from "../lib/api";
 import { shouldCheckT3Health, t3Problem, T3_HEALTH_GRACE_MS, T3_HEALTH_POLL_MS } from "../lib/t3Health";
 import { completeT3Setup, useApp } from "../store";
@@ -11,21 +13,39 @@ const TASK_POLL_MS = 1_500;
 /**
  * One line at the top of the app when T3 Code stops answering after setup: says why (stopped, missing, or no
  * longer accepting Threebot's token) and fixes it in one click with the same setup the first run uses. Shown
- * only after the T3 connection has been down a few seconds and the gateway confirms a T3 problem; a phone
- * that's simply offline keeps the existing offline state instead. Leaves on its own once T3 Code is back.
+ * only after the T3 connection has been down a few seconds; until the gateway confirms a T3 problem it only
+ * says it's reconnecting, with a Retry that reconnects now. A phone that's simply offline keeps the existing
+ * offline state instead. In the page flow, so it never covers the chat; leaves on its own once T3 Code is back.
  */
 export function T3HealthBanner({ suppressed = false, graceMs = T3_HEALTH_GRACE_MS, pollMs = T3_HEALTH_POLL_MS, taskPollMs = TASK_POLL_MS }: {
   suppressed?: boolean; graceMs?: number; pollMs?: number; taskPollMs?: number;
 }) {
+  const t = useT();
+  const [dismissed, setDismissed] = useState<string | null>(null);
   const needsT3Setup = useApp((s) => s.needsT3Setup);
   const connection = useApp((s) => s.connection);
-  const browserOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+  useEffect(() => {
+    if (connection === "open") setDismissed(null);
+  }, [connection]);
+  const [browserOnline, setBrowserOnline] = useState(() => navigator.onLine !== false);
+  useEffect(() => {
+    const sync = () => setBrowserOnline(navigator.onLine !== false);
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", sync);
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", sync);
+    };
+  }, []);
   const watching = shouldCheckT3Health({ needsT3Setup, connection, browserOnline });
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [fixing, setFixing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
 
   const recovered = useCallback(() => {
     setStatus(null);
@@ -87,46 +107,56 @@ export function T3HealthBanner({ suppressed = false, graceMs = T3_HEALTH_GRACE_M
     } catch { /* Still unreachable: keep what's shown. */ }
   };
 
-  const problem = t3Problem(status);
-  if (suppressed || !watching || !problem) return null;
+  // Brief socket blips stay quiet: the header's Offline status covers them. Only a drop that outlasts the grace
+  // period gets a line here, and only a problem the gateway confirms gets a fix.
+  const [lapsed, setLapsed] = useState(false);
+  useEffect(() => {
+    if (!watching) { setLapsed(false); return; }
+    const timer = setTimeout(() => setLapsed(true), graceMs);
+    return () => clearTimeout(timer);
+  }, [watching, graceMs]);
+
+  const problem = watching ? t3Problem(status) : null;
+  const reason = problem?.health ?? (watching && lapsed ? "reconnecting" : null);
+  if (suppressed || needsT3Setup || !reason || dismissed === reason) return null;
   const message = fixing ? status?.task.message ?? "Fixing T3 Code…" : null;
+  const iconButton = "grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg disabled:opacity-50";
+  const detail = problem
+    ? message ?? (problem.action ? problem.detail : "Open Threebot on the machine running it to fix this, or run `threebot up` there.")
+    : "Live updates are paused.";
   return (
     <div
       role="status"
-      data-t3-health={problem.health}
-      className="t3-health-banner flex w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line bg-sidebar px-3 py-1.5 text-[12.5px] leading-4 text-fg sm:justify-center"
+      data-tone={problem ? "attention" : "info"}
+      data-t3-health={problem?.health}
+      className="t3-health-banner notice-strip flex w-full shrink-0 flex-wrap items-center gap-x-2 border-b border-line bg-sidebar px-3 py-1 text-[12.5px] leading-4 text-fg sm:justify-center"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial">
-        <span className="size-1.5 shrink-0 rounded-full bg-amber-400" aria-hidden="true" />
-        <span className="min-w-0">
-          <span className="font-medium">{problem.title}.</span>{" "}
-          <span className="text-muted">{message ?? (problem.action ? problem.detail : "Open Threebot on the machine running it to fix this, or run `threebot up` there.")}</span>
-        </span>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {problem.action && (
-          <button
-            type="button"
-            onClick={() => void fix()}
-            disabled={fixing}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-pill px-3 text-[12px] font-medium whitespace-nowrap text-pill-fg transition-opacity hover:opacity-90 disabled:opacity-60"
-          >
-            {fixing && <Spinner size={12} />}
-            {problem.action}
+      <span className="notice-dot size-1.5 shrink-0 rounded-full" aria-hidden="true" />
+      <p className="min-w-0 flex-1 truncate py-2 sm:flex-initial" title={`${problem?.title ?? t("common.reconnecting")}. ${detail}`}>
+        <span className="font-medium">{problem ? `${problem.title}.` : t("common.reconnecting")}</span>{" "}
+        {/* On a phone the detail stays available to screen readers and as the line's tooltip. */}
+        <span className={message ? undefined : "max-sm:sr-only"}>{detail}</span>
+      </p>
+      <div className="flex shrink-0 items-center gap-1">
+        {problem ? <>
+          {problem.action && (
+            <button type="button" onClick={() => void fix()} disabled={fixing}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-pill px-3 text-[12px] font-medium whitespace-nowrap text-pill-fg transition-opacity hover:opacity-90 disabled:opacity-60">
+              {fixing && <Spinner size={12} />}
+              {problem.action}
+            </button>
+          )}
+          <button type="button" onClick={() => void recheck()} disabled={fixing} aria-label="Check again" title="Check again" className={iconButton}>
+            <RefreshCw size={14} aria-hidden="true" />
           </button>
+        </> : (
+          <button type="button" onClick={() => t3.checkAlive()} className="h-8 shrink-0 rounded-full px-2.5 text-[12px] font-medium underline underline-offset-2 hover:bg-hover">{t("common.retry")}</button>
         )}
-        <button
-          type="button"
-          onClick={() => void recheck()}
-          disabled={fixing}
-          aria-label="Check again"
-          title="Check again"
-          className="grid size-7 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg disabled:opacity-50"
-        >
-          <RefreshCw size={13} aria-hidden="true" />
+        <button type="button" aria-label={t("common.dismiss")} title={t("common.dismiss")} disabled={fixing} className={iconButton} onClick={() => setDismissed(reason)}>
+          <X size={14} aria-hidden="true" />
         </button>
       </div>
-      {error && <p role="alert" className="w-full text-[12px] text-danger sm:text-center">{error}</p>}
+      {error && <p role="alert" className="w-full pb-1.5 text-[12px] font-medium sm:text-center">{error}</p>}
     </div>
   );
 }
