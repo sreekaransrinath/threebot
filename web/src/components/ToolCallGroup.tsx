@@ -493,10 +493,23 @@ function ShellOutputPreview({ output }: { output: string }) {
   const tailId = useId();
   const sliced = useMemo(() => tailShellOutput(output, SHELL_OUTPUT_TAIL_LINES), [output]);
   if (!sliced.totalLines) return null;
+  const showingTail = sliced.truncated && !showFull;
+  const lineCount = sliced.totalLines === 1 ? "1 line" : `${sliced.totalLines} lines`;
   return (
     <div className="tool-shell-wrap">
-      <pre id={tailId} className="tool-shell-output scroll-thin" dir="ltr" data-output-truncated={sliced.truncated && !showFull ? "true" : "false"}>
-        <code>{showFull || !sliced.truncated ? sliced.full : sliced.tail}</code>
+      <div id={`${tailId}-label`} className="tool-section-label">
+        Output · {showingTail ? `last ${SHELL_OUTPUT_TAIL_LINES} of ${lineCount}` : lineCount}
+      </div>
+      <pre
+        id={tailId}
+        role="region"
+        tabIndex={0}
+        className="tool-shell-output scroll-thin"
+        dir="ltr"
+        aria-labelledby={`${tailId}-label`}
+        data-output-truncated={showingTail}
+      >
+        <code>{showingTail ? sliced.tail : sliced.full}</code>
       </pre>
       {sliced.truncated && (
         <button
@@ -653,6 +666,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   if (!entry.calls.length) return null;
 
   const primaryCategory = ordered[0].category;
+  const mixedCategories = ordered.some((call) => call.category !== primaryCategory);
   const showCompleted = expanded && completedCalls.length > 0;
   const showErrorsOnlyList = errorsOnly && expanded;
 
@@ -673,6 +687,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({
         <span className="tool-group-icon">
           <CategoryIcon category={primaryCategory} failed={hasErrors} />
         </span>
+        {mixedCategories && <span className="tool-group-count">{ordered.length} calls</span>}
         <span className="tool-group-summary" title={summary}>
           {summary}
         </span>

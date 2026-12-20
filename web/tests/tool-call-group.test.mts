@@ -207,6 +207,7 @@ test("errors surface first, stay visibly expanded and red-badged while completed
 
   const section = host.querySelector<HTMLElement>(".tool-call-group");
   assert.equal(section?.dataset.toolGroupStatus, "error");
+  assert.match(host.querySelector(".tool-group-trigger")?.textContent ?? "", /4 calls/);
   assert.equal(host.querySelector(".tool-error-badge")?.textContent?.trim(), "1 failed");
 
   // Error surfaces immediately before clicking anything.
@@ -271,6 +272,10 @@ test("shell commands show last-12-line output tail by default with Show full out
 
   const longRow = host.querySelector<HTMLElement>('[data-tool-id="cmd-long"]')!;
   const longPre = longRow.querySelector<HTMLElement>(".tool-shell-output")!;
+  const labelId = longPre.getAttribute("aria-labelledby");
+  assert.ok(labelId);
+  const outputLabel = document.getElementById(labelId);
+  assert.equal(outputLabel?.textContent, "Output · last 12 of 25 lines");
   assert.equal(longPre.dataset.outputTruncated, "true");
   assert.equal(longPre.textContent?.split("\n").length, 12, "tail displays exactly 12 lines");
   assert.doesNotMatch(longPre.textContent ?? "", /\blog line 1\b/);
@@ -285,6 +290,7 @@ test("shell commands show last-12-line output tail by default with Show full out
   await click(toggle);
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
   assert.equal(longPre.dataset.outputTruncated, "false");
+  assert.equal(outputLabel?.textContent, "Output · 25 lines");
   assert.equal(longPre.textContent?.split("\n").length, 25);
   assert.match(longPre.textContent ?? "", /\blog line 1\b/);
   assert.match(toggle.textContent ?? "", /Show last 12 lines/);

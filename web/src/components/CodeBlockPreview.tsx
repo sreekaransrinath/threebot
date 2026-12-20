@@ -93,7 +93,7 @@ export function CodeBlockPreview({
       data-code-preview-mode={mode}
     >
       <div className="code-block-preview-bar">
-        <span className="code-block-preview-lang">{language.trim().toLowerCase()}</span>
+        <span className="code-block-preview-lang" translate="no">{language.trim().toLowerCase()}</span>
         <div className="code-block-preview-tabs" role="group" aria-label="Code block view mode">
           <button
             type="button"
@@ -101,10 +101,8 @@ export function CodeBlockPreview({
             aria-pressed={mode === "code"}
             onClick={() => switchMode("code")}
           >
-            <span className="inline-flex items-center gap-1">
-              <Code2 size={12} aria-hidden="true" />
-              Code
-            </span>
+            <Code2 size={14} aria-hidden="true" />
+            Code
           </button>
           <button
             type="button"
@@ -112,21 +110,19 @@ export function CodeBlockPreview({
             aria-pressed={mode === "preview"}
             onClick={() => switchMode("preview")}
           >
-            <span className="inline-flex items-center gap-1">
-              <Eye size={12} aria-hidden="true" />
-              Preview
-            </span>
+            <Eye size={14} aria-hidden="true" />
+            Preview
           </button>
         </div>
         {mode === "preview" && (kind === "html" || kind === "svg") && onExpand && (
           <button
             type="button"
-            className="mermaid-export-btn"
+            className="code-block-preview-expand"
             aria-label={`Expand ${previewTitle}`}
             title="Expand preview"
             onClick={() => onExpand({ html: previewHtml, title: previewTitle, kind })}
           >
-            <Maximize2 size={13} aria-hidden="true" />
+            <Maximize2 size={15} aria-hidden="true" />
           </button>
         )}
       </div>

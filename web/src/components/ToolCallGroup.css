@@ -1,17 +1,27 @@
 /* Grouped tool-call summary rows and expandable verification details. */
 
 .tool-call-group {
+  --tool-secondary: color-mix(in srgb, var(--fg) 80%, var(--bg-app));
+  --tool-error: color-mix(in srgb, var(--danger) 50%, var(--fg));
+  --tool-success: color-mix(in srgb, var(--success) 50%, var(--fg));
   margin-block: 4px;
+  font-variant-numeric: tabular-nums;
   max-width: min(100%, 640px);
   min-width: 0;
   border-radius: 14px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--bg-card);
   contain: layout style;
 }
 
+/* Only shrink the group when there are no visible error details below the trigger. */
+.tool-call-group[data-tool-group-status="ok"]:has(> .tool-group-trigger[aria-expanded="false"]) {
+  width: fit-content;
+  border-radius: 999px;
+}
+
 .tool-call-group[data-tool-group-status="error"] {
-  border-color: color-mix(in srgb, var(--danger) 36%, var(--border));
+  border-color: color-mix(in srgb, var(--tool-error) 55%, var(--border-strong));
   background: color-mix(in srgb, var(--danger) 6%, var(--bg-card));
 }
 
@@ -19,14 +29,14 @@
   display: flex;
   width: 100%;
   min-width: 0;
-  min-height: 34px;
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
   border: 0;
-  border-radius: 13px;
+  border-radius: inherit;
+  cursor: pointer;
   background: transparent;
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
   font-size: 13px;
   line-height: 18px;
   text-align: left;
@@ -39,7 +49,7 @@
 }
 
 .tool-group-trigger:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--fg);
   outline-offset: -2px;
 }
 
@@ -50,11 +60,22 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
 }
 
 .tool-call-group[data-tool-group-status="error"] .tool-group-icon {
-  color: var(--danger);
+  color: var(--tool-error);
+}
+
+.tool-group-count {
+  flex: none;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.tool-group-count + .tool-group-summary {
+  color: var(--tool-secondary);
+  font-weight: 400;
 }
 
 .tool-group-summary {
@@ -64,7 +85,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
   color: var(--fg);
 }
 
@@ -75,15 +95,14 @@
   gap: 5px;
   font-family: var(--font-mono);
   font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
 }
 
 .tool-stat-add {
-  color: var(--success);
+  color: var(--tool-success);
 }
 
 .tool-stat-del {
-  color: var(--danger);
+  color: var(--tool-error);
 }
 
 .tool-error-badge {
@@ -94,11 +113,10 @@
   padding: 1px 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--danger) 16%, transparent);
-  color: var(--danger);
+  color: var(--tool-error);
   font-size: 11.5px;
   font-weight: 600;
   line-height: 16px;
-  font-variant-numeric: tabular-nums;
 }
 
 .tool-error-dot {
@@ -106,7 +124,7 @@
   height: 6px;
   flex: none;
   border-radius: 999px;
-  background: var(--danger);
+  background: var(--tool-error);
 }
 
 .tool-group-chevron {
@@ -116,7 +134,7 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  color: var(--fg-faint);
+  color: var(--tool-secondary);
   transform: rotate(0deg);
   transition: transform 150ms ease;
 }
@@ -126,41 +144,28 @@
   transform: rotate(90deg);
 }
 
-.tool-group-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0 6px 6px;
-}
-
+.tool-group-list,
 .tool-error-surface {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 0 6px 6px;
+  padding-inline: 6px;
 }
 
 .tool-row {
   min-width: 0;
-  border-radius: 10px;
-  background: var(--bg-card-inner);
-  border: 1px solid var(--border);
-  overflow: hidden;
+  border-top: 1px solid var(--border-strong);
 }
 
 .tool-row[data-tool-status="failed"] {
-  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
-  box-shadow: inset 3px 0 0 var(--danger);
+  border-color: color-mix(in srgb, var(--tool-error) 40%, var(--border));
 }
 
 .tool-row-trigger {
   display: flex;
   width: 100%;
   min-width: 0;
-  min-height: 30px;
   align-items: center;
   gap: 7px;
-  padding: 5px 9px;
+  padding: 7px 6px;
+  border-radius: 8px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -175,7 +180,7 @@
 }
 
 .tool-row-trigger:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--fg);
   outline-offset: -2px;
 }
 
@@ -186,11 +191,11 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
 }
 
 .tool-row[data-tool-status="failed"] .tool-row-icon {
-  color: var(--danger);
+  color: var(--tool-error);
 }
 
 .tool-row-label {
@@ -199,7 +204,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 19px;
   color: var(--fg);
 }
 
@@ -219,10 +225,9 @@
   border-radius: 999px;
   background: var(--bg-card);
   border: 1px solid var(--border);
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
   font-size: 11px;
   line-height: 14px;
-  font-variant-numeric: tabular-nums;
 }
 
 .tool-row-badge {
@@ -232,28 +237,26 @@
   line-height: 15px;
   padding: 1px 6px;
   border-radius: 999px;
-  font-variant-numeric: tabular-nums;
 }
 
 .tool-row-badge-failed {
   background: color-mix(in srgb, var(--danger) 15%, transparent);
-  color: var(--danger);
+  color: var(--tool-error);
 }
 
 .tool-row-detail {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  border-top: 1px solid var(--border);
-  padding: 7px 8px 8px;
+  gap: 10px;
+  padding: 0 6px 12px 27px;
   min-width: 0;
 }
 
 .tool-row-error-text {
   margin: 0;
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--danger);
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--tool-error);
   overflow-wrap: anywhere;
 }
 
@@ -268,6 +271,7 @@
 
 .tool-command-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -277,14 +281,15 @@
 }
 
 .tool-section-label {
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 18px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
 }
 
 .tool-command-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -295,17 +300,16 @@
   line-height: 15px;
   padding: 1px 6px;
   border-radius: 999px;
-  font-variant-numeric: tabular-nums;
 }
 
 .tool-exit-ok {
   background: color-mix(in srgb, var(--success) 14%, transparent);
-  color: var(--success);
+  color: var(--tool-success);
 }
 
 .tool-exit-fail {
   background: color-mix(in srgb, var(--danger) 15%, transparent);
-  color: var(--danger);
+  color: var(--tool-error);
 }
 
 .tool-copy-btn {
@@ -316,7 +320,7 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--bg-card-inner);
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
   font-size: 11px;
   line-height: 15px;
   cursor: pointer;
@@ -327,13 +331,17 @@
   color: var(--fg);
 }
 
+.tool-copy-btn[data-copy-state="copied"] {
+  color: var(--tool-success);
+}
+
 .tool-copy-btn[data-copy-state="failed"] {
   border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
-  color: var(--danger);
+  color: var(--tool-error);
 }
 
 .tool-copy-btn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--fg);
   outline-offset: 2px;
 }
 
@@ -342,8 +350,8 @@
   padding: 7px 10px;
   color: var(--fg);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 17px;
+  font-size: 12.5px;
+  line-height: 19px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 220px;
@@ -353,13 +361,9 @@
 /* Structured path / target / input metadata */
 .tool-meta-list {
   margin: 0;
-  padding: 6px 8px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg-app);
+  gap: 6px;
   min-width: 0;
 }
 
@@ -375,7 +379,7 @@
 
 .tool-meta-key {
   min-width: 0;
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
   font-weight: 500;
   font-size: 11.5px;
   overflow-wrap: anywhere;
@@ -399,7 +403,6 @@
 
 .tool-meta-value.is-mono {
   font-family: var(--font-mono);
-  font-size: 11.5px;
 }
 
 /* Inline images / screenshots */
@@ -427,7 +430,7 @@
 }
 
 .tool-image-thumb:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--fg);
   outline-offset: 2px;
 }
 
@@ -449,7 +452,7 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-app);
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
   font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 16px;
@@ -474,8 +477,8 @@ button.tool-image-chip:hover {
   border: 1px solid var(--border);
   background: var(--bg-app);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 17px;
+  font-size: 12.5px;
+  line-height: 19px;
   overflow-x: auto;
   max-height: 280px;
   overflow-y: auto;
@@ -489,35 +492,35 @@ button.tool-image-chip:hover {
 
 .tool-diff-add {
   background: color-mix(in srgb, var(--success) 14%, transparent);
-  color: var(--success);
+  color: var(--tool-success);
 }
 
 .tool-diff-del {
   background: color-mix(in srgb, var(--danger) 14%, transparent);
-  color: var(--danger);
+  color: var(--tool-error);
 }
 
 .tool-diff-hunk {
-  color: var(--fg-faint);
+  color: var(--tool-secondary);
   background: var(--bg-card);
   padding-block: 1px;
 }
 
 .tool-diff-ctx {
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
 }
 
 /* Shell / tool output */
 .tool-shell-output {
-  margin: 0;
+  margin: 4px 0 0;
   padding: 7px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-app);
   color: var(--fg);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 16.5px;
+  font-size: 12.5px;
+  line-height: 19px;
   white-space: pre;
   overflow-x: auto;
   max-height: 320px;
@@ -533,10 +536,9 @@ button.tool-image-chip:hover {
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--bg-card);
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
   font-size: 11.5px;
   line-height: 16px;
-  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
 
@@ -550,9 +552,10 @@ button.tool-image-chip:hover {
   color: var(--fg);
 }
 
+button.tool-image-chip:focus-visible,
 .tool-output-toggle:focus-visible,
 .tool-raw-toggle:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--fg);
   outline-offset: 2px;
 }
 
@@ -567,7 +570,7 @@ button.tool-image-chip:hover {
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-app);
-  color: var(--fg-muted);
+  color: var(--tool-secondary);
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 16px;
@@ -577,7 +580,24 @@ button.tool-image-chip:hover {
   overflow-y: auto;
 }
 
+@media (max-width: 480px) {
+  .tool-row-detail { padding-inline: 6px; }
+  .tool-group-trigger,
+  .tool-row-trigger { gap: 5px; }
+}
+
+.tool-group-trigger,
+.tool-row-trigger {
+  min-height: 34px;
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse), (hover: none) {
+  .tool-call-group button { min-height: 44px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .tool-call-group.fade-up { animation: none; }
   .tool-group-trigger,
   .tool-group-chevron {
     transition: none;
