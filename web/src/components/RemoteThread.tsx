@@ -3,7 +3,7 @@
 // falling back to bounded polling (`t3_thread_read`). Offers 1-click direct pairing (`peerLinks.pairClient`)
 // to upgrade to a full live chat with workspace files and images.
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
-import { ChevronLeft, ExternalLink, Send, Sparkles } from "lucide-react";
+import { ChevronLeft, Focus, ExternalLink, Send, Sparkles } from "lucide-react";
 import clsx from "clsx";
 import { api, type RemoteItem, type RemoteRead } from "../lib/api";
 import { threadKey, threadTarget } from "../lib/t3";
@@ -17,7 +17,8 @@ import { WorkspaceMessageImage } from "./WorkspaceResource";
 import { MessageImages } from "./ImageViewer";
 import { MachineBadge } from "./MachineBadge";
 import { IconButton, Pill, Spinner } from "./ui";
-import { loadMachines, machineOf, openDialog, selectThread, toast, useApp } from "../store";
+import { useT } from "../i18n";
+import { toggleFocusMode, loadMachines, machineOf, openDialog, selectThread, toast, useApp } from "../store";
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 // T3's link can read and message a thread but not sign its files: a picture by local path shows its
@@ -41,6 +42,8 @@ function RemoteMessageLink({ href, children }: ComponentPropsWithoutRef<"a">) {
 const REMOTE_COMPONENTS = { a: RemoteMessageLink, img: WorkspaceMessageImage };
 
 export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: string; onBack?: () => void }) {
+  const t = useT();
+  const focused = useApp((s) => s.focusMode);
   const target = threadTarget(threadId);
   const environmentId = target.environmentId!;
   const machine = useApp((s) => machineOf(threadId, s.machines));
@@ -179,9 +182,10 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
         <IconButton onClick={back} className="chat-back absolute left-2" aria-label="Back"><ChevronLeft size={24} /></IconButton>
         <span className="min-w-0 truncate text-[13.5px] font-medium">{thread?.title ?? "Thread"}</span>
         <MachineBadge environmentId={environmentId} />
+        {focused && <IconButton className="focus-exit absolute right-2" aria-label={t("chat.exitFocus")} title={`${t("chat.exitFocus")} (Esc)`} aria-keyshortcuts="Escape" onClick={toggleFocusMode}><Focus size={18} /></IconButton>}
       </header>
       <div ref={scroller} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <div className="mx-auto flex max-w-[760px] flex-col">
+        <div className="remote-transcript mx-auto flex max-w-[760px] flex-col">
           <div className="my-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-3 py-2 text-[12.5px] text-muted">
             <span>
               {streaming ? "Live stream" : "Read"} through T3's link to {machine?.label ?? "another machine"}. Files and pictures from its workspace show once you{" "}
@@ -210,7 +214,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
           {working && thread?.status !== "waiting" && <p role="status" className="mt-3 text-[13px] text-muted">Working on {machine?.label ?? "the other machine"}…</p>}
         </div>
       </div>
-      <form className="mx-auto mb-3 flex w-full max-w-[760px] items-end gap-2 px-4" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+      <form className="remote-composer mx-auto mb-3 flex w-full max-w-[760px] items-end gap-2 px-4" onSubmit={(e) => { e.preventDefault(); void send(); }}>
         <textarea aria-label={`Message this thread on ${machine?.label ?? "the other machine"}`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={1} placeholder={`Message on ${machine?.label ?? "the other machine"}`}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
           className="min-h-10 flex-1 resize-none rounded-[20px] border border-line bg-elevated px-3.5 py-2 text-[14px] outline-none" />

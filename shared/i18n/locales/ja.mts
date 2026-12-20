@@ -290,6 +290,8 @@ export const catalog: MessageCatalog = {
   "nav.commandPalette.kindAction": "アクション",
   "nav.commandPalette.actionSwitchModel": "モデルを切り替え…",
   "nav.commandPalette.actionShowDetails": "詳細ドロワーを表示",
+  "chat.enterFocus": "集中モードに入る",
+  "chat.exitFocus": "集中モードを終了",
   "nav.commandPalette.actionHideDetails": "詳細ドロワーを隠す",
   "nav.commandPalette.actionOpenDetails": "詳細を開く",
   "nav.commandPalette.actionOpenMemory": "メモリを開く",

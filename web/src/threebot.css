@@ -210,3 +210,66 @@
 }
 @keyframes question-pick { 50% { transform: scale(1.02); } }
 
+
+/* Keep the transcript and input on one reading measure. */
+.app-shell[data-focus-mode] .chat-view :is(.chat-messages, .composer-content, .remote-transcript, .remote-composer) {
+  max-width: 720px;
+}
+.chat-header .focus-exit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-inline: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-chat);
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.chat-header .focus-exit:hover {
+  background: var(--bg-hover);
+}
+.chat-header .focus-exit:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+
+.bot-sidebar:not(.mobile-home) .bot-list .bot-row {
+  padding-block: 8px;
+}
+.bot-sidebar:not(.mobile-home) .bot-list .bot-row-preview.text-muted {
+  font-size: 12px;
+  line-height: 16px;
+  color: color-mix(in srgb, var(--fg) 76%, var(--bg-sidebar));
+}
+
+/* Only soften utility icons. Activity, Create and navigation stay at full strength. */
+.chat-view .chat-header .chat-actions,
+.app-shell .bot-sidebar .sidebar-header > button.sidebar-utility {
+  min-width: 36px;
+  min-height: 36px;
+  color: var(--fg);
+  transition: none;
+}
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .chat-view .chat-header:not(:hover, :focus-within) .chat-actions:not([aria-expanded="true"]),
+  .app-shell .bot-sidebar .sidebar-header:not(:hover, :focus-within) > button.sidebar-utility {
+    color: color-mix(in srgb, var(--fg) 62%, transparent);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .chat-view .chat-header .chat-actions,
+    .app-shell .bot-sidebar .sidebar-header > button.sidebar-utility {
+      transition: color 140ms ease;
+    }
+  }
+}
+@media (pointer: coarse) {
+  .chat-view .chat-header :is(.chat-actions, .focus-exit),
+  .app-shell .bot-sidebar .sidebar-header > button.sidebar-utility {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

@@ -183,6 +183,7 @@ beforeEach(() => {
     selectedThreadId: null,
     detailsOpen: false,
     sidebarCompact: false,
+    focusMode: false,
     settingsPane: "general",
     settings: {
       userName: "Person",
@@ -506,4 +507,59 @@ test("HtmlRenderDialog and HtmlRenderFrame respect shortcut policy for Cmd/Ctrl+
   });
   assert.equal(escEvent.defaultPrevented, true);
   assert.equal(dialogClosed, 1);
+});
+
+test("Focus persists, respects dialogs and restores the original panels", () => {
+  setKeyboardShortcutsMode("always");
+  useApp.setState({ detailsOpen: true, sidebarCompact: true });
+  const toggle = () => dispatchShortcut("F", { ctrlKey: true, shiftKey: true });
+  assert.ok(toggle().event.defaultPrevented);
+  assert.equal(localStorage.getItem("bot.focus"), "1");
+  assert.equal(useApp.getState().detailsOpen, false);
+  useApp.setState({ dialog: "search" });
+  assert.equal(dispatchShortcut("Escape", {}).handled, false);
+  useApp.setState({ dialog: null });
+  setKeyboardShortcutsMode("off");
+  assert.ok(dispatchShortcut("Escape", {}).handled);
+  assert.equal(useApp.getState().detailsOpen, true);
+  assert.equal(useApp.getState().sidebarCompact, true);
+  assert.equal(localStorage.getItem("bot.focus"), "0");
+  assert.equal(toggle().handled, false);
+});
+
+test("Focus shortcut stays in chat and leaves a closed drawer closed", () => {
+  setKeyboardShortcutsMode("always");
+  const toggle = () => dispatchShortcut("f", { metaKey: true, shiftKey: true });
+  useApp.setState({ page: "work" });
+  assert.equal(toggle().handled, false);
+  useApp.setState({ page: null });
+  assert.ok(toggle().handled);
+  assert.equal(useApp.getState().focusMode, true);
+  assert.ok(toggle().handled);
+  assert.equal(useApp.getState().focusMode, false);
+  assert.equal(useApp.getState().detailsOpen, false);
+  toggle();
+  dispatchShortcut("b", { metaKey: true, altKey: true });
+  assert.equal(useApp.getState().focusMode, false);
+  assert.equal(useApp.getState().detailsOpen, true);
+});
+
+test("Escape stays with an open menu, and Cmd+B in Focus restores the sidebar unchanged", () => {
+  setKeyboardShortcutsMode("always");
+  useApp.setState({ sidebarCompact: false });
+  dispatchShortcut("f", { metaKey: true, shiftKey: true });
+  assert.equal(useApp.getState().focusMode, true);
+  const menu = document.createElement("div");
+  menu.setAttribute("role", "menu");
+  document.body.append(menu);
+  try {
+    assert.equal(dispatchShortcut("Escape", {}).handled, false);
+    assert.equal(useApp.getState().focusMode, true);
+  } finally {
+    menu.remove();
+  }
+  assert.equal(dispatchShortcut("Escape", { repeat: true }).handled, false);
+  dispatchShortcut("b", { metaKey: true });
+  assert.equal(useApp.getState().focusMode, false);
+  assert.equal(useApp.getState().sidebarCompact, false);
 });

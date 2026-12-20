@@ -61,6 +61,11 @@ export function createDoubleEsc(windowMs = DOUBLE_ESC_WINDOW_MS) {
 let nextOwner = 0;
 const owners = new Map<number, true>();
 
+/** True while a visible composer has a running turn, so Escape is reserved for double-Esc Stop. */
+export function stopEscapeOwned() {
+  return owners.size > 0;
+}
+
 /**
  * Arms Stop on the first Esc while `running`, and calls `onStop` on the second inside the window.
  * Resets on a thread switch, when the run finishes or Stop is unavailable, blur, outside presses,

@@ -290,6 +290,8 @@ export const catalog: MessageCatalog = {
   "nav.commandPalette.kindAction": "操作",
   "nav.commandPalette.actionSwitchModel": "切换模型…",
   "nav.commandPalette.actionShowDetails": "显示详情栏",
+  "chat.enterFocus": "进入专注模式",
+  "chat.exitFocus": "退出专注模式",
   "nav.commandPalette.actionHideDetails": "隐藏详情栏",
   "nav.commandPalette.actionOpenDetails": "打开详情",
   "nav.commandPalette.actionOpenMemory": "打开记忆",

@@ -290,6 +290,8 @@ export const en = {
   "nav.commandPalette.kindAction": "Action",
   "nav.commandPalette.actionSwitchModel": "Switch model…",
   "nav.commandPalette.actionShowDetails": "Show Details drawer",
+  "chat.enterFocus": "Enter Focus mode",
+  "chat.exitFocus": "Exit Focus mode",
   "nav.commandPalette.actionHideDetails": "Hide Details drawer",
   "nav.commandPalette.actionOpenDetails": "Open Details",
   "nav.commandPalette.actionOpenMemory": "Open Memory",
