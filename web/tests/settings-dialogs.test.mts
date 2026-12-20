@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, afterEach, beforeEach, test } from "node:test";
 import { Window } from "happy-dom";
+import postcss from "postcss";
+import { compositeOver, contrastRatio, parseHexColor, withAlpha } from "../src/lib/color.ts";
 import { buildOnce, domWindow, entryChunk, readBundledCss } from "./support.mts";
 import { MessageChannel } from "node:worker_threads";
 import avatarConfig from "../../shared/avatar-config.json" with { type: "json" };
@@ -92,6 +94,56 @@ const input = async (el, value) => act(async () => {
   el.dispatchEvent(new window.Event("input", { bubbles: true })); el.dispatchEvent(new window.Event("change", { bubbles: true }));
 });
 const select = async (label, value) => act(async () => { const el = labeled<HTMLSelectElement>(label); el.value = value; el.dispatchEvent(new window.Event("change", { bubbles: true })); });
+
+test("disabled Create follows the palette and stays readable on desktop and mobile", async () => {
+  const css = postcss.parse(await readBundledCss(new URL("../src/index.css", import.meta.url)));
+  const declarations = (selector: string) => {
+    const values: Record<string, string> = {};
+    css.walkRules(selector, rule => {
+      rule.walkDecls(decl => { values[decl.prop] = decl.value; });
+    });
+    return values;
+  };
+  assert.equal(declarations(".dark [data-bot-modal]")["--fg"], undefined, "keep the palette foreground");
+  const disabled = declarations(".new-bot-sheet .dialog-footer > button:disabled");
+  assert.equal(disabled.opacity, "1");
+  assert.equal(disabled.background, "var(--bg-active)");
+  const mix = disabled.color.match(/^color-mix\(in srgb, var\(--fg\) (\d+)%, transparent\)$/);
+  assert.ok(mix, "disabled text uses the palette foreground");
+  for (const mode of ["light", "dark"]) {
+    for (const palette of ["grokbot", "midnight", "amoled", "graphite", "t3"]) {
+      const selector = `[data-palette="${palette}"]`;
+      const tokens = { ...declarations(":root"), ...declarations(selector) };
+      if (mode === "dark") Object.assign(tokens, declarations(".dark"), declarations(".dark" + selector));
+      const text = withAlpha(parseHexColor(tokens["--fg"])!, Number(mix[1]) / 100);
+      for (const surface of ["--bg-elevated", "--bg-details"]) {
+        const fill = compositeOver(parseHexColor(tokens["--bg-active"])!, parseHexColor(tokens[surface])!);
+        assert.ok(contrastRatio(text, fill) >= 4.5, `${mode} ${palette} on ${surface}`);
+      }
+    }
+  }
+});
+
+test("Settings announces loading and exposes named sections when ready", async () => {
+  useApp.setState({ settings: null, settingsPane: "general" });
+  await render();
+  assert.equal(document.querySelector('[role="status"]')?.textContent, "Loading…");
+  await act(async () => useApp.setState({ settings }));
+  assert.ok([...document.querySelectorAll("h2")].some(heading => heading.textContent === "GitHub issue feedback"));
+});
+
+test("Settings search restores keyboard focus after clearing an empty result", async () => {
+  await render();
+  const search = labeled<HTMLInputElement>("Search settings")!;
+  await input(search, "no-such-pane");
+  assert.equal(document.querySelector('[role="status"]')?.textContent, "No matching settings");
+  const clear = labeled("Clear search")!;
+  clear.focus();
+  await click(clear);
+  assert.equal(search.value, "");
+  assert.ok(document.activeElement === search);
+  assert.ok(document.querySelector(".settings-home-row"));
+});
 
 for (const [label, pane] of [["General", "general"], ["Voice", "voice"], ["Permissions", "permissions"], ["Notifications", "notifications"], ["Vault", "vault"], ["Updates", "updates"]]) test(`${label} opens its category and Back returns to overview`, async () => {
   await render();
@@ -270,7 +322,7 @@ test("Appearance is one calm pane: a single mode and color-theme picker, no wall
     // Seeded from the account until this device saves its own preferences.
     assert.equal(labeled("Theme").querySelector('[aria-checked="true"]').textContent, "Light");
     assert.equal(labeled<HTMLSelectElement>("Color theme").value, "palette:ember");
-    assert.deepEqual([...dialog.querySelectorAll(".settings-group > div:first-child:not(.settings-card)")].map((el) => el.textContent), ["Chat", "This device", "iPhone Home Screen", "Typography", "Advanced"]);
+    assert.deepEqual([...dialog.querySelectorAll(".settings-group > h2")].map((el) => el.textContent), ["Chat", "This device", "iPhone Home Screen", "Typography", "Advanced"]);
     assert.equal(labeled<HTMLSelectElement>("Status bar style").value, "default");
     await select("Status bar style", "black-translucent");
     assert.equal(settings.iosStatusBarStyle, "black-translucent");
@@ -394,6 +446,21 @@ test("Machines → This computer and Updates report metadata and retry a genuine
   assert.match(document.body.textContent, /Test computer/); assert.doesNotMatch(document.body.textContent, /T3 Code 1.2.3/, "T3 Code's version shows once, under Updates");
   await click(button("Access & system"));
   await click(button("Updates", document.querySelector("nav"))); assert.match(document.body.textContent, /Server 1.2.3 · protocol 2/);
+});
+
+test("Vault announces empty and filtered results and returns focus when search is cleared", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  await render();
+  const status = () => document.querySelector('.vault-pane [role="status"]')?.textContent ?? "";
+  assert.match(status(), /Nothing saved yet/);
+  const search = labeled<HTMLInputElement>("Search Vault")!;
+  await input(search, "missing");
+  assert.match(status(), /No matches/);
+  const clear = labeled("Clear search")!;
+  clear.focus();
+  await click(clear);
+  assert.ok(document.activeElement === search);
+  assert.match(status(), /Nothing saved yet/);
 });
 
 test("Vault retries, exposes supported types and saves a nested contact", async () => {

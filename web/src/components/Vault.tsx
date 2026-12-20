@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ChevronDown, Copy, Download, ExternalLink, Eye, EyeOff, FileUp, KeyRound, Search, UserRound, X } from "lucide-react";
 import { IconButton, Modal, Pill, Spinner, Switch } from "./ui";
+import { SettingsLoading } from "./SettingsParts";
 import { HelpTip } from "./HelpTip";
 import { toast, useApp } from "../store";
 import { addressLines, contactSummary, exportUrl, siteDomain, siteUrl, vaultApi, vaultSourceApi, type ContactInput, type LoginInput, type OnePasswordVault, type PullCounts, type VaultContact, type VaultItem, type VaultLogin, type VaultSource } from "../lib/vault";
@@ -22,6 +23,7 @@ export function VaultPane() {
   const [sheet, setSheet] = useState<Sheet>(null);
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
+  const search = useRef<HTMLInputElement>(null);
   const newItemMenu = useRef<HTMLDivElement>(null);
   const openFromMenu = (next: Exclude<Sheet, null>) => {
     // The clicked menu item disappears. Give the dialog a persistent return target.
@@ -74,7 +76,7 @@ export function VaultPane() {
         {tabs.map(([id, label, n]) => (
           <button key={id} onClick={() => setTab(id)} aria-pressed={tab === id} className={clsx("flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px]", tab === id ? "bg-active text-fg" : "text-muted hover:bg-hover hover:text-fg")}>
             {label}
-            <span className="text-[12px] text-faint">{n}</span>
+            <span className="text-[12px] tabular-nums">{n}</span>
           </button>
         ))}
       </div>
@@ -82,9 +84,9 @@ export function VaultPane() {
       <div className="vault-toolbar mb-3 flex items-center gap-2">
         <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-line bg-elevated px-3 focus-within:border-line-strong">
           <Search size={14} className="shrink-0 text-muted" />
-          <input aria-label="Search Vault" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search Vault" className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
+          <input ref={search} aria-label="Search Vault" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search Vault" className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
           {query && (
-            <button onClick={() => setQuery("")} className="text-muted hover:text-fg" aria-label="Clear search">
+            <button type="button" onClick={() => { setQuery(""); search.current?.focus(); }} className="-me-1 grid size-6 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg" aria-label="Clear search">
               <X size={13} />
             </button>
           )}
@@ -110,11 +112,13 @@ export function VaultPane() {
 
       {error && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-danger/10 p-3.5 text-[13px] text-danger"><span className="min-w-0 flex-1 break-words">Couldn't load Vault: {error}</span><Pill variant="soft" onClick={() => retry((n) => n + 1)}>Retry</Pill></div>}
       {tab === "payment" ? <div role="status" className="vault-payments-boundary"><h3>Payments aren’t available yet</h3><p>Vault supports logins and contact info. Saving cards requires a secure payment provider.</p></div> : items === null && !error ? (
-        <div className="grid h-32 place-items-center text-muted">
-          <Spinner />
-        </div>
+        <SettingsLoading />
       ) : items === null ? null : shown.length === 0 ? (
-        <Empty icon={<KeyRound size={18} />}>{query ? "No matches." : "Nothing saved yet. Add a login or contact info with New item."}</Empty>
+        <div role="status" className="flex min-h-32 flex-col items-center justify-center gap-1.5 px-4 py-8 text-center">
+          {query.trim() ? <Search size={20} aria-hidden="true" /> : <KeyRound size={20} aria-hidden="true" />}
+          <p className="text-[14px] font-medium">{query.trim() ? "No matches." : "Nothing saved yet."}</p>
+          {!query.trim() && <p className="text-[13px] text-muted">Add a login or contact info with New item.</p>}
+        </div>
       ) : (
         <div className="vault-items settings-card overflow-hidden rounded-[18px]">
           {shown.map((i) => (
@@ -157,15 +161,6 @@ function MenuButton({ icon, children, onClick }: { icon: ReactNode; children: Re
       <span className="grid w-4 place-items-center text-muted">{icon}</span>
       {children}
     </button>
-  );
-}
-
-function Empty({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-  return (
-    <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line px-6 py-10 text-center text-[13px] text-muted">
-      <span className="grid size-9 place-items-center rounded-full bg-card">{icon}</span>
-      {children}
-    </div>
   );
 }
 
