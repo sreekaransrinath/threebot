@@ -9,14 +9,40 @@
 
 /* Keep the selected destination visible even in a 280px drawer. */
 .details-content { container-type: inline-size; }
+.details-tabs { --tab-size: 36px; }
+.details-tabs button { height: var(--tab-size); touch-action: manipulation; }
+.details-more { width: var(--tab-size); flex-shrink: 0; }
 .details-tab { min-width: 0; justify-content: center; }
 .details-tab-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.details-tab-icon { display: none; }
+@media (pointer: coarse) {
+  .details-tabs { --tab-size: 44px; }
+}
 @container (max-width: 355px) {
-  .details-tab { min-height: 34px; padding-inline: 8px; }
-  .details-tab[aria-selected="false"] { flex-shrink: 0; }
-  .details-tab[aria-selected="false"] .details-tab-icon { display: inline-flex; }
+  .details-tab[aria-selected="false"] { flex-shrink: 0; width: var(--tab-size); padding: 0; }
   .details-tab[aria-selected="false"] .details-tab-label { display: none; }
+}
+@container (max-width: 260px) {
+  .details-tab[aria-selected="true"] .details-tab-icon { display: none; }
+}
+
+.details-routine-row .text-attention { color: var(--dot-needs-you-text); }
+.details-routine-row .text-danger { color: var(--dot-failed-text); }
+
+.details-machine-controls select,
+.details-machine-controls button {
+  height: 44px;
+  border: 1px solid;
+  border-color: color-mix(in srgb, var(--fg) 54%, transparent);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.details-machine-controls select:disabled { cursor: default; opacity: 0.4; }
+.details-machine-controls :is(select, button):enabled:hover { border-color: var(--fg); }
+.details-machine-controls :is(select, button):focus-visible,
+.details-tabs button:focus-visible,
+.details-link:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
 }
 
 .app-menu { max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }

@@ -257,7 +257,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
             {!archived && threadId === mainKey && <Pill variant="soft" className="profile-edit mt-3 hidden" onClick={() => openDialog({ kind: "rename-bot", slug: bot.slug })}>{t("common.edit")}</Pill>}
           </div>
 
-          <div className="details-tabs mb-4 flex items-center justify-center gap-1">
+          <div className="details-tabs mx-auto mb-4 flex w-fit max-w-full items-center gap-1 rounded-full bg-card p-1">
             <div className="flex min-w-0 items-center gap-1" role="tablist" aria-label={t("bots.tabs.aria")}>
               {tabs.map((entry, index) => {
                 const Icon = entry.icon;
@@ -276,20 +276,20 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
                     title={label}
                     onClick={() => useApp.setState({ detailsTab: entry.id })}
                     onKeyDown={(event) => onTabKeyDown(event, index)}
-                    className={clsx("details-tab inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px]", tab === entry.id ? "bg-active text-fg" : "text-muted hover:text-fg")}
+                    className={clsx("details-tab inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px]", tab === entry.id ? "bg-fg font-medium text-details" : "text-muted hover:bg-hover hover:text-fg")}
                   >
-                    <Icon size={14} className="details-tab-icon" />
+                    <Icon size={16} aria-hidden="true" className="details-tab-icon shrink-0" />
                     <span className="details-tab-label">{label}</span>
                   </button>
                 );
               })}
             </div>
-            <IconButton title={t("common.more")} aria-label={t("common.more")} aria-haspopup="menu" aria-expanded={!!more}
+            <IconButton className="details-more" title={t("common.more")} aria-label={t("common.more")} aria-haspopup="menu" aria-expanded={!!more}
               onClick={event => {
                 const rect = event.currentTarget.getBoundingClientRect();
                 setMore({ x: rect.right - 210, y: rect.bottom + 5 });
               }}>
-              <Ellipsis size={17} />
+              <Ellipsis size={18} aria-hidden="true" />
             </IconButton>
             {more && createPortal(<Menu {...more} onClose={() => setMore(null)}
               items={secondary.map(({ id, icon: Icon, labelKey }) => ({

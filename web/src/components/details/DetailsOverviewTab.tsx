@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowRightLeft, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
+import { ArrowRightLeft, ChevronDown, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
 import { api, isFailoverModelError, type FailoverModelError } from "../../lib/api";
 import { ModelPicker, modelDisplayName } from "../ModelPicker";
 import { CodingWorkRows } from "../MachinesPane";
@@ -69,19 +69,14 @@ export function DetailsOverviewTab({
       {!showRoutines && !archived && <ModelSection bot={bot} threadId={threadId} />}
       {/* A real row, not a counter: nothing is read until the page opens. */}
       {!showRoutines && !archived && (
-        <div className="details-skills mb-5">
-          <button
-            type="button"
-            ref={desktopSkillsRef}
-            onClick={() => onOpenSkills("desktop")}
-            className="flex min-h-11 w-full items-center gap-3 rounded-2xl bg-card px-3.5 py-2.5 text-left transition-colors hover:bg-hover"
-          >
-            <span className="min-w-0 flex-1">
-              <span className="block text-[17px]">{t("bots.skills.title")}</span>
-              <span className="block text-[12px] text-muted">{t("bots.skills.viewSkills")}</span>
-            </span>
-            <ChevronRight size={16} className="shrink-0 text-muted" />
-          </button>
+        <div className="details-skills">
+          <DetailsSection title={t("bots.skills.title")}>
+            <button type="button" ref={desktopSkillsRef} onClick={() => onOpenSkills("desktop")}
+              className="details-link flex min-h-11 w-full items-center justify-between gap-3 rounded-2xl bg-card px-3.5 text-left text-[13px] hover:bg-hover">
+              {t("bots.skills.viewSkills")}
+              <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-muted" />
+            </button>
+          </DetailsSection>
         </div>
       )}
       {!showRoutines && !archived && threadId === bot.mainThreadId && <BotMcpSection bot={bot} />}
@@ -426,22 +421,26 @@ export function BotMachineSection({ bot }: { bot: Bot }) {
   return <div className="details-machine"><DetailsSection title={t("bots.details.activeMachineTitle")}>
     <div className="rounded-2xl bg-card px-3.5 py-3">
       <div className="flex items-center justify-between gap-2 text-[13.5px]">
-        <span className="font-medium">{current?.label ?? t("bots.create.thisMachine")}</span>
-        <span className="text-[12px] text-muted">{offline ? t("common.offline") : t("common.online")}</span>
+        <span className="min-w-0 font-medium wrap-anywhere">{current?.label ?? t("bots.create.thisMachine")}</span>
+        <span className="shrink-0 text-[12px] text-muted">{offline ? t("common.offline") : t("common.online")}</span>
       </div>
       {!bot.adopted && others.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          <select aria-label={t("bots.details.destinationMachineAria")} value={target || others[0].environmentId} onChange={(e) => setTarget(e.target.value)}
-            className="h-8 flex-1 rounded-lg border border-line bg-elevated px-2 text-[12.5px] outline-none">
-            {others.map((m) => <option key={m.environmentId} value={m.environmentId}>{m.label}</option>)}
-          </select>
+        <div className="details-machine-controls mt-2.5 flex flex-wrap gap-2">
+          <div className="relative min-w-0 flex-[1_1_108px]">
+            <select aria-label={t("bots.details.destinationMachineAria")} disabled={busy}
+              value={target || others[0].environmentId} onChange={(e) => setTarget(e.target.value)}
+              className="w-full cursor-pointer appearance-none truncate bg-elevated ps-3 pe-8 text-fg">
+              {others.map((m) => <option key={m.environmentId} value={m.environmentId}>{m.label}</option>)}
+            </select>
+            <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2" />
+          </div>
           {offline ? (
-            <Pill variant="soft" className="min-h-11" disabled={busy} onClick={() => void failover(currentModel ?? undefined)}>
+            <Pill variant="soft" disabled={busy} onClick={() => void failover(currentModel ?? undefined)}>
               {busy ? t("bots.details.continuing") : t("bots.details.continueHere")}
             </Pill>
           ) : (
             <Pill variant="soft" disabled={busy || !bot.mainThreadId} onClick={() => void moveBot()} title="Move this Bot's conversation and workspace via T3 Thread Handoff">
-              <ArrowRightLeft size={13} /> {busy ? t("bots.details.moving") : t("common.move")}
+              <ArrowRightLeft size={15} aria-hidden="true" /> {busy ? t("bots.details.moving") : t("common.move")}
             </Pill>
           )}
         </div>
@@ -512,9 +511,10 @@ function BotUsageLine({ bot }: { bot: Bot }) {
     return () => { live = false; };
   }, [bot.slug]);
   if (total === null) return null;
-  return <div className="details-usage mb-5"><DetailsSection title={t("nav.usage")}>
-    <button onClick={() => { useApp.setState({ settingsPane: "usage" }); openDialog("settings"); }} className="flex min-h-11 w-full items-center rounded-2xl bg-card px-3.5 text-left text-[13px] text-muted enabled:hover:text-fg">
+  return <div className="details-usage"><DetailsSection title={t("nav.usage")}>
+    <button onClick={() => { useApp.setState({ settingsPane: "usage" }); openDialog("settings"); }} className="details-link flex min-h-11 w-full items-center justify-between gap-3 rounded-2xl bg-card px-3.5 text-left text-[13px] hover:bg-hover">
       {t("bots.details.usageTokensWeek", { tokens: formatTokens(total) })}
+      <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-muted" />
     </button>
   </DetailsSection></div>;
 }
@@ -539,7 +539,7 @@ function DetailsBody({ bot, tasks, onOpenRoutine, onCreate, routinesOnly }: { bo
   const [sharingTemplate, setSharingTemplate] = useState(false);
   return (
     <>
-      <DetailsRoutinesTab bot={bot} tasks={tasks} onOpenRoutine={onOpenRoutine} onCreate={onCreate} routinesOnly={routinesOnly} />
+      <DetailsRoutinesTab key={bot.slug} bot={bot} tasks={tasks} onOpenRoutine={onOpenRoutine} onCreate={onCreate} routinesOnly={routinesOnly} />
       {!routinesOnly && <>
         {hasDevServers && <DetailsSection title={t("bots.details.devServersTitle")}><DevServersRow bot={bot} /></DetailsSection>}
         <div className="notifications-setting"><DetailsSection title={t("bots.details.notificationsTitle")}>
@@ -588,7 +588,7 @@ function DevicePushRow() {
         useApp.setState({ settingsPane: "notifications" });
         openDialog("settings");
       }}
-      className="flex min-h-10 w-full items-center justify-between border-t border-line px-3.5 py-2.5 text-left text-[12.5px] text-muted transition-colors hover:bg-hover hover:text-fg"
+      className="flex min-h-11 w-full items-center justify-between border-t border-line px-3.5 py-2.5 text-left text-[12.5px] text-muted transition-colors hover:bg-hover hover:text-fg"
     >
       <span>{t("bots.details.pushOnDevice")}</span>
       <span className="flex items-center gap-1.5 font-medium">

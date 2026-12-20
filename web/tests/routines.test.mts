@@ -1636,3 +1636,79 @@ test('chat reports and RoutineRow never misclassify lagging post-completion or p
   assert.equal(useApp.getState().routineRunsStale['task-failed-done'], undefined);
   globalThis.fetch = async () => new Response('{}', { status: 404 });
 });
+
+test('Details folds only finished one-shots and keeps their routine pages reachable', async () => {
+  const once = { ...original, schedule: { type: 'once', runAt: original.lastRunAt }, runCount: 1 };
+  const tasks = [
+    { ...once, id: 'finished', title: 'Sent reminder' },
+    { ...original, id: 'paused', title: 'Paused weekdays' },
+    { ...once, id: 'pending', title: 'Future reminder', enabled: true },
+    { ...once, id: 'blocked', title: 'Policy check', blockedByPolicy: 'Policy' },
+    { ...once, id: 'unused', title: 'Never fired', runCount: 0, lastRunAt: null, lastRunStatus: null },
+    { ...once, id: 'failed', title: 'Dispatch failed', lastRunStatus: 'failed' },
+    { ...once, id: 'running', title: 'In progress', lastRunInProgress: true },
+    { ...once, id: 'queued', title: 'In queue', lastRunQueued: true },
+    { ...once, id: 'rescheduled', title: 'Rescheduled', schedule: { type: 'once', runAt: '2027-01-01T07:00:00Z' } },
+    { ...once, id: 'second', title: 'Second reminder', lastRunStatus: 'completed' },
+  ];
+  useApp.setState({ tasks, routineRuns: {}, routineRunsStale: {} });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  const names = () => [...host.querySelectorAll('[role="switch"][aria-label^="Routine enabled: "]')]
+    .map(el => el.getAttribute('aria-label').slice('Routine enabled: '.length));
+  const visible = ['Paused weekdays', 'Future reminder', 'Policy check', 'Never fired', 'Dispatch failed', 'In progress', 'In queue', 'Rescheduled'];
+  assert.deepEqual(names(), visible);
+  const toggle = button('Completed (2)');
+  assert.equal(toggle?.getAttribute('aria-expanded'), 'false');
+  await click(toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(names(), [...visible, 'Sent reminder', 'Second reminder']);
+  await click(toggle);
+  assert.deepEqual(names(), visible);
+  await click(toggle);
+  await click([...host.querySelectorAll('button')].find(el => el.textContent.startsWith('Sent reminder')));
+  assert.ok(button('Edit in chat'));
+});
+
+test('a successful dispatch never hides a failed execution, stale result or live request', async () => {
+  const task = { ...original, id: 'once-live', schedule: { type: 'once', runAt: original.lastRunAt } };
+  const run = { threadId: 'once-thread', runId: 'once-run', at: task.lastRunAt, status: 'completed' };
+  const thread = own(run.threadId, { latestRunId: run.runId, status: 'completed', pendingRuntimeRequest: { id: 'approval', kind: 'approval', blocking: false } });
+  globalThis.fetch = async url => String(url).startsWith("/api/routine-history/latest") ? new Response(JSON.stringify({ tasks: { [task.id]: run } })) : new Response("{}", { status: 404 });
+  useApp.setState({ tasks: [task], routineRuns: { [task.id]: run }, routineRunsStale: {}, threads: { [run.threadId]: thread } });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  assert.match(host.textContent, /Needs attention/);
+  assert.equal(button('Completed (1)'), undefined);
+  await act(async () => useApp.setState({ threads: {}, routineRuns: { [task.id]: { ...run, status: 'failed' } } }));
+  assert.match(host.textContent, /Failed · Once/);
+  await act(async () => useApp.setState({ routineRuns: { [task.id]: run }, routineRunsStale: { [task.id]: true } }));
+  assert.match(host.textContent, /Run state unavailable/);
+  await act(async () => useApp.setState({ routineRunsStale: {} }));
+  await click(button('Completed (1)'));
+  assert.match(host.textContent, /Completed · Once/);
+  assert.doesNotMatch(host.textContent, /Paused · Once/);
+});
+
+test('Details waits for the task stream before offering an empty routine list', async () => {
+  useApp.setState({ tasks: [], tasksLoaded: false });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  assert.match(host.querySelector('.routine-section [role="status"]')?.textContent ?? '', /Loading/);
+  assert.doesNotMatch(host.textContent, /Routines are recurring/);
+  await act(async () => useApp.setState({ tasksLoaded: true }));
+  assert.match(host.textContent, /Routines are recurring/);
+  assert.equal(button('Completed (0)'), undefined);
+});
+
+test('the phone Routines page folds quiet passes and brings re-enabled reminders back', async () => {
+  const task = { ...original, id: 'quiet-once', schedule: { type: 'once', runAt: original.lastRunAt } };
+  const run = { threadId: 'quiet-thread', runId: 'quiet-run', at: task.lastRunAt, status: 'passed' };
+  globalThis.fetch = async url => String(url).startsWith('/api/routine-history/latest')
+    ? Response.json({ tasks: { [task.id]: run } }) : new Response('{}', { status: 404 });
+  useApp.setState({ tasks: [task], routineRuns: {}, routineRunsStale: {} });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  await click(host.querySelector('.profile-actions button'));
+  assert.equal(button('Completed (1)')?.getAttribute('aria-expanded'), 'false');
+  assert.doesNotMatch(host.textContent, /Check example/);
+  await act(async () => useApp.setState({ tasks: [{ ...task, enabled: true }] }));
+  assert.match(host.textContent, /Check example/);
+  assert.equal(button('Completed (1)'), undefined);
+});
