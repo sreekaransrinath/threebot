@@ -27,7 +27,7 @@ globalThis.getComputedStyle = window.getComputedStyle.bind(window);
 const matchMedia = window.matchMedia.bind(window);
 type MediaListener = (event: { matches: boolean; media: string }) => void;
 const mediaLists = new Set<{ media: string; matches: boolean; listeners: Set<MediaListener> }>();
-const evalQuery = (query: string) => matchMedia(query === "(max-width: 760px), (pointer: coarse)" ? "(max-width: 760px)" : query).matches;
+const evalQuery = (query: string) => matchMedia(query.startsWith("(max-width: 760px), (pointer: coarse)") ? "(max-width: 760px)" : query).matches;
 window.matchMedia = ((query: string) => {
   const listeners = new Set<MediaListener>();
   const list = {
@@ -146,11 +146,13 @@ test("an idle conversation offers voice chat in the menu alongside one-tap dicta
 test("the mobile writing row has no model controls and keeps the raw draft across remounts", async () => {
   await render();
   assert.equal(textarea().placeholder, "Ask Example");
+  assert.equal(textarea().getAttribute("aria-label"), "Ask Example");
   assert.equal(textarea().getAttribute("rows"), "1");
   assert.equal(host.querySelector('.composer-controls [aria-label="Opus 5.5"]'), null);
   assert.ok(host.querySelector('[title="Start voice input"]'));
   assert.equal(host.querySelector('[title="Voice call"]'), null);
   await type("  Keep my draft\nwhile choosing  ");
+  assert.equal(textarea().getAttribute("aria-label"), "Ask Example");
   await click(actions());
   assert.deepEqual(menuItems(), ["Choose File", "Take Photo", "Photo or Video", "Teach a task"]);
   await runtime.act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
@@ -176,6 +178,66 @@ test("compact controls still send the draft and stop all thread work", async () 
   const { commandId: _id, ...stopCommand } = sends[1].command;
   assert.deepEqual(stopCommand, { type: "thread.stop", threadId: "child", stopDelegatedTasks: true });
   await runtime.act(async () => sends[1].resolve({ sequence: 2 }));
+});
+
+test("a wrapped draft stacks above the actions until it is cleared, without reordering controls", async () => {
+  await render({ working: true });
+  const row = () => host.querySelector(".composer-controls");
+  const labels = () => [...row().querySelectorAll("button")].map((element) => element.getAttribute("aria-label") ?? element.getAttribute("title"));
+  await type("One line");
+  assert.equal(row().getAttribute("data-stacked"), "false");
+  const order = labels();
+  await type("One line\nand another");
+  assert.equal(row().getAttribute("data-stacked"), "true");
+  assert.deepEqual(labels(), order);
+  // Shrinking back to one line keeps the layout still while typing; only an empty draft resets it.
+  await type("One line");
+  assert.equal(row().getAttribute("data-stacked"), "true");
+  await type("");
+  assert.equal(row().getAttribute("data-stacked"), "false");
+});
+
+test("soft wraps respond to width changes and stacking belongs to one draft", async () => {
+  const original = window.ResizeObserver;
+  let resize: (width: number) => void = () => assert.fail("missing width observer");
+  class TestObserver extends original {
+    callback;
+    constructor(callback: ResizeObserverCallback) {
+      super(callback);
+      this.callback = callback;
+    }
+    observe(element: Element) {
+      if (element === textarea()) resize = (width) => this.callback([{ target: element, contentRect: { width } } as ResizeObserverEntry], this);
+    }
+  };
+  Object.defineProperty(window, "ResizeObserver", { configurable: true, value: TestObserver });
+  try {
+    await render();
+    const el = textarea();
+    const stacked = () => el.closest(".composer-controls").dataset.stacked;
+    el.style.lineHeight = "22px";
+    el.style.padding = "11px 6px";
+    let height = 44;
+    Object.defineProperty(el, "scrollHeight", { get: () => height });
+    await type("Saved");
+    await render({ threadId: bot.mainThreadId });
+    await type("A draft that fits until Stop appears");
+    assert.equal(stacked(), "false");
+    height = 66;
+    await runtime.act(async () => resize(120));
+    assert.equal(stacked(), "true");
+    height = 44;
+    await render();
+    assert.equal(el.value, "Saved");
+    assert.equal(stacked(), "false");
+    height = 88;
+    await type("A single long pasted line that wraps over three rows");
+    assert.equal(stacked(), "true");
+    await runtime.act(async () => resizeWindow(1280, 900));
+    assert.equal(stacked(), "false");
+  } finally {
+    Object.defineProperty(window, "ResizeObserver", { configurable: true, value: original });
+  }
 });
 
 test("attachment removal is available without a hover and removes only that file", async () => {

@@ -170,36 +170,36 @@ function PendingAttachment({ attachment: a, state, progress = 0, onRemove, onRet
     <div className="chat-pending-attachment group relative flex max-w-full items-center gap-2 rounded-xl bg-card">
       {preview && <img src={preview} alt={a.name} onError={() => setSigned(null)} className="size-14 shrink-0 rounded-xl object-cover" />}
       {(!preview || state !== "ready") && (
-        <div className="flex h-14 min-w-0 flex-col justify-center gap-1 pr-6 pl-2 text-[12px]">
+        <div className="flex min-h-14 min-w-0 flex-col justify-center gap-1 py-1 pl-2 text-[12px]">
           <div className="flex min-w-0 items-center gap-1.5">
             {!preview && <FileText size={14} className="shrink-0" />}
             <span className="max-w-[140px] truncate" title={a.name}>{a.name}</span>
           </div>
           {state === "uploading" && (
-            <div className="flex items-center gap-2 text-[11px] text-muted tabular-nums">
-              <progress max={100} value={progress} aria-label={t("chat.attachments.uploading") + " " + a.name} className="h-1 w-20 max-w-full accent-current" />
+            <div className="flex items-center gap-2 text-[12px] text-fg tabular-nums">
+              <progress max={100} value={progress} aria-label={t("chat.attachments.uploading") + " " + a.name} className="h-1.5 w-20 min-w-0 accent-current" />
               {progress}%
             </div>
           )}
           {state === "failed" && (
-            <div role="alert" className="flex items-center gap-2 text-danger">
+            <div role="alert" className="flex flex-wrap items-center gap-x-2 text-fg">
               <span>{t("chat.attachments.failed")}</span>
               <button type="button" className="font-medium underline" aria-label={t("common.retry") + " " + a.name} onClick={() => onRetry(a.id)}>{t("common.retry")}</button>
             </div>
           )}
           {(state === "queued" || state === "offline" || state === "waiting-retry") && (
-            <span role="status" className="text-muted">{state === "queued" ? t("common.waiting") : state === "offline" ? t("common.offline") : t("chat.emptyTurn.retrying")}</span>
+            <span role="status" className="text-fg">{state === "queued" ? t("common.waiting") : state === "offline" ? t("common.offline") : t("chat.emptyTurn.retrying")}</span>
           )}
         </div>
       )}
-      <button type="button" onClick={() => onRemove(a.id)} className="composer-remove-attachment absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-pill text-pill-fg" aria-label={t("chat.attachments.remove", { name: a.name })} title={t("chat.attachments.remove", { name: a.name })}>
-        <X size={11} />
+      <button type="button" onClick={() => onRemove(a.id)} className="composer-remove-attachment absolute grid size-5 place-items-center rounded-full bg-pill text-pill-fg" aria-label={t("chat.attachments.remove", { name: a.name })} title={t("chat.attachments.remove", { name: a.name })}>
+        <X size={15} />
       </button>
       {canAnnotate && (
         <button
           type="button"
           onClick={() => setAnnotating(true)}
-          className="composer-annotate-attachment absolute -bottom-1.5 -left-1.5 grid size-5 place-items-center rounded-full border border-line bg-elevated text-fg shadow-xs hover:bg-hover"
+          className="composer-annotate-attachment absolute bottom-0 left-0 grid size-5 place-items-center rounded-full border border-line bg-elevated text-fg shadow-xs hover:bg-hover"
           aria-label={`Annotate ${a.name}`}
           title="Annotate"
         >

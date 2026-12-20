@@ -253,3 +253,76 @@
 }
 
 .room-needs-you:hover { background: var(--bg-hover); }
+
+/* Real hit boxes keep Stop, Send and the mic from sharing taps. */
+.composer-shell { --composer-target: 36px; --composer-placeholder-mix: 66%; }
+/* Placeholder sits near 4.5–5.5:1: readable, but clearly not typed text. */
+.dark .composer-shell { --composer-placeholder-mix: 52%; }
+.dark:is([data-palette="t3-chat"], [data-palette="grove"], [data-palette="ocean"], [data-palette="ember"], [data-palette="iris"]) .composer-shell { --composer-placeholder-mix: 58%; }
+@media (pointer: coarse) {
+  .composer-shell { --composer-target: 44px; }
+}
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .composer-shell { --composer-target: 44px; }
+}
+.composer-shell :is(.composer-controls > button, .composer-controls button[aria-haspopup="menu"],
+  .composer-stop > button,
+  .composer-reply > button, .composer-offline button, .composer-pending button,
+  [data-vision-guard-banner] button, [role="group"] button) {
+  min-width: var(--composer-target);
+  min-height: var(--composer-target);
+}
+.composer-shell .composer-controls textarea {
+  min-height: var(--composer-target);
+  padding-block: calc((var(--composer-target) - 22px) / 2);
+  overflow-y: auto;
+}
+.composer-shell textarea::placeholder {
+  color: color-mix(in srgb, var(--fg) var(--composer-placeholder-mix), transparent);
+  opacity: 1;
+}
+/* The composer holds focus most of the time, so it keeps a soft hairline; buttons get the ring. */
+.composer-shell:focus-within { border-color: color-mix(in srgb, var(--fg) 30%, transparent); }
+.composer-shell button:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+.composer-controls .composer-dictate[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 3px var(--danger);
+}
+.composer-controls .composer-stop > button {
+  background: var(--bg-elevated);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.composer-controls .composer-stop > button:hover { background: var(--bg-hover); }
+.composer-controls button:disabled { cursor: not-allowed; }
+.composer-pending .chat-pending-attachment {
+  background: var(--bg-card-inner);
+  color: var(--fg);
+}
+.composer-pending .chat-pending-attachment { box-shadow: inset 0 0 0 1px var(--border-strong); }
+/* The remove badge sits inside the chip's trailing edge, so it reads as part of the file it removes;
+   on an image-only chip it is a corner badge on the picture. */
+.chat-pending-attachment > div { padding-right: calc(var(--composer-target) + 4px); }
+.chat-pending-attachment > .composer-remove-attachment { top: 50%; right: calc((var(--composer-target) - 24px) / 2); transform: translateY(-50%); }
+.chat-pending-attachment:not(:has(> div)) > .composer-remove-attachment { top: calc((var(--composer-target) - 24px) / 2); transform: none; }
+/* The remove badge keeps its small look; an invisible rim gives the finger the full target. */
+.composer-shell .composer-pending button.composer-remove-attachment { min-width: 0; min-height: 0; width: 24px; height: 24px; }
+.composer-pending .composer-remove-attachment::after { content: ""; position: absolute; inset: calc((24px - var(--composer-target)) / 2); border-radius: 50%; }
+.chat-pending-attachment:has([role="alert"]) { border-left: 3px solid var(--danger); }
+/* Keep opposite corners independently actionable on image previews. */
+.chat-pending-attachment:has(.composer-annotate-attachment) > img {
+  width: calc(2 * var(--composer-target));
+  height: calc(2 * var(--composer-target));
+}
+html[data-keyboard] .chat-view .chat-composer { padding-bottom: 6px; }
+html[data-keyboard] .composer-shell textarea { max-height: min(120px, var(--app-height, 100dvh) * .22); }
+html[data-keyboard] .composer-pending { max-height: min(10rem, var(--app-height, 100dvh) * .25); }
+/* Mobile layout: once a draft wraps it takes the full width and the actions move to a row below it
+   (+ on the left, mic, Stop and Send on the right). Set by useComposerStack; desktop keeps one row. */
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .composer-controls[data-stacked="true"] { flex-wrap: wrap; }
+  .composer-controls[data-stacked="true"] textarea { order: -1; flex: 1 0 100%; padding-inline: 10px; }
+  .composer-controls[data-stacked="true"] > textarea + * { margin-left: auto; }
+}
