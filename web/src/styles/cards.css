@@ -134,10 +134,122 @@
 
 /* ---------- Interactive question & request cards ---------- */
 .question-answer-summary { display: none; }
-.question-step-label { color: var(--fg-muted); font-size: 12px; }
+.question-card .question-card-footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-strong);
+}
+.question-step-label { color: var(--fg-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.question-card .question-progress-dot {
+  opacity: 1;
+  background: transparent;
+  border: 1px solid var(--fg-muted);
+}
+.question-card .question-progress-dot[data-active="true"] { background: var(--pill); border-color: var(--pill); }
+.question-card .question-navigation-actions { flex-wrap: wrap; justify-content: flex-end; }
+.question-card .question-dismiss { color: var(--fg-muted); }
 @media (width > 760px) and (not (pointer: coarse)), (width > 1024px) {
   .question-answer-summary { display: block; padding: 6px 0; }
   .question-answer-summary > span { font-size: 12px; color: var(--fg-muted); }
   .question-answer-summary > p { margin-top: 4px; font-size: 14px; }
   .question-card-answered .question-options { display: none; }
+}
+
+/* The verified seal is the card header, including inside expanded receipts. */
+.request-seal[data-request-kind] {
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 0 0 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border-strong);
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+}
+.request-seal > .ml-auto {
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.request-seal.is-waiting > .ml-auto {
+  background: color-mix(in srgb, var(--dot-needs-you) 12%, transparent);
+  color: color-mix(in srgb, var(--dot-needs-you-text) 75%, var(--fg));
+}
+.request-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.request-title svg { flex-shrink: 0; }
+.request-receipt-details .question-card-answered {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.request-receipt-details .question-card-answered :is(.question-card-title, .question-option-label, .question-custom-answer) {
+  color: var(--fg);
+}
+
+.request-card, .request-receipt {
+  --request-target: 36px;
+  --request-outline: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+@media (pointer: coarse) {
+  .request-card, .request-receipt { --request-target: 44px; }
+}
+.request-card [data-pill],
+.request-card .rule-action-menu > button,
+.request-card .secret-visibility,
+.request-card a,
+.request-receipt button[aria-expanded],
+.question-card .question-options .question-option,
+.question-card .question-options .question-custom-trigger {
+  min-width: var(--request-target);
+  min-height: var(--request-target);
+  height: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+}
+.request-card [data-pill="soft"],
+.request-card .rule-action-menu > button {
+  border: 1px solid var(--request-outline);
+  background: transparent;
+  color: var(--fg);
+}
+.request-card [data-pill="soft"]:hover:not(:disabled),
+.request-card .rule-action-menu > button:hover:not(:disabled) {
+  background: var(--bg-active);
+}
+.request-card [data-pill]:disabled, .question-card .question-navigation:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  background: var(--bg-active);
+  color: color-mix(in srgb, var(--fg) 74%, transparent);
+}
+.request-card :is(button, a):focus-visible {
+  outline: 2px solid var(--pill);
+  outline-offset: 2px;
+}
+.secret-field {
+  padding-inline: 12px 2px;
+  border: 1px solid var(--request-outline);
+  border-radius: 12px;
+  background: var(--bg-chat);
+}
+.secret-field:focus-within { border-color: var(--pill); box-shadow: 0 0 0 1px var(--pill); }
+.secret-field input { min-height: var(--request-target); }
+@media (pointer: coarse) {
+  .secret-field input { font-size: 16px; }
 }

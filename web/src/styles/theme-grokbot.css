@@ -306,7 +306,7 @@ html[data-ui-style="grokbot"] .chat-reply-chip {
 }
 
 /* ---------- Inline chat cards (questions, approvals, subagents, files) ---------- */
-html[data-ui-style="grokbot"] .question-card {
+html[data-ui-style="grokbot"] .request-card {
   border-radius: 20px;
   background: var(--bg-card);
   border: 0.5px solid var(--sand-border-tertiary, var(--border-strong));
@@ -315,22 +315,6 @@ html[data-ui-style="grokbot"] .question-card {
 
 html[data-ui-style="grokbot"] .question-options .question-option {
   border: 0.5px solid var(--sand-border-tertiary, var(--border));
-  background: var(--bg-hover);
-}
-
-html[data-ui-style="grokbot"] .question-options .question-option:hover:not(:disabled) {
-  background: var(--bg-active);
-}
-
-html[data-ui-style="grokbot"] .question-options:not([data-checklist]) .question-option:first-child:not([aria-pressed="true"]) {
-  background: var(--pill);
-  color: var(--pill-fg);
-  border-color: transparent;
-}
-
-html[data-ui-style="grokbot"] .question-options:not([data-checklist]) .question-option:first-child:hover:not(:disabled) {
-  background: var(--pill);
-  filter: brightness(1.08);
 }
 
 html[data-ui-style="grokbot"] .subagent-card,

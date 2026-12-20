@@ -65,23 +65,41 @@
 .chat-view .stack-left > .bubble:last-child { border-bottom-left-radius: 8px; }
 .chat-view [data-message-body="plain"].bubble { border-bottom-right-radius: 8px; }
 .chat-view .bubble { font-size: 15px; line-height: 23px; padding: 10px 15px; }
-.question-card { border-radius: 18px; background: var(--bg-elevated); box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 0 0 1px var(--border); }
-.question-options { gap: 6px; }
+.request-card {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--bg-elevated);
+}
+.question-card .question-options { gap: 8px; }
 .question-options[data-layout="row"] { flex-direction: row; flex-wrap: wrap; align-items: center; }
-.question-options .question-option { width: auto; min-height: 32px; gap: 0; padding: 4px 14px; justify-content: center; border-radius: 999px; background: var(--bg-card); text-align: center; }
-.question-options[data-layout="row"] .question-option { flex: 0 0 auto; }
-.question-options[data-layout="stack"] .question-option { width: 100%; padding-block: 6px; border-radius: 12px; justify-content: flex-start; text-align: left; }
+.question-options .question-option { width: auto; max-width: 100%; gap: 8px; padding: 6px 14px 6px 8px; justify-content: center; border-radius: 999px; background: var(--bg-hover); text-align: center; }
+.question-options[data-layout="stack"] .question-option { width: 100%; padding: 8px 12px; border-radius: 12px; justify-content: flex-start; text-align: left; }
 .question-options[data-layout="stack"] .question-option-copy { text-align: left; }
 .question-option .question-option-label { font-size: 14px; line-height: 20px; font-weight: 500; }
-.question-option .question-option-description { margin-top: 0; font-size: 12px; line-height: 16px; }
-.question-options .question-custom-trigger { width: auto; min-height: 32px; padding: 4px 8px; font-size: 13px; line-height: 20px; border-radius: 999px; }
+.question-option .question-option-description { margin-top: 2px; font-size: 13px; line-height: 18px; color: color-mix(in srgb, var(--fg) 76%, transparent); }
+.question-options .question-custom-trigger { width: auto; padding: 4px 8px; font-size: 13px; line-height: 20px; border-radius: 999px; }
 .question-options[data-layout="row"] .question-custom-form, .question-options[data-layout="row"] .question-custom-answer { flex-basis: 100%; }
 .question-option-notes { margin: 6px 2px 0; color: var(--fg-muted); font-size: 12px; line-height: 16px; }
 .question-option:hover:not(:disabled) { background: var(--bg-active); }
-:where(.question-options:not([data-checklist])) .question-option:first-child:not([aria-pressed="true"]) { background: var(--pill); color: var(--pill-fg); }
-:where(.question-options:not([data-checklist])) .question-option:first-child:not([aria-pressed="true"]) .question-option-description { color: inherit; opacity: .8; }
-:where(.question-options:not([data-checklist])) .question-option:first-child:hover:not(:disabled) { filter: brightness(1.08); }
-.question-option-badge { display: none; }
+.question-options:not([data-checklist]) .question-option:first-child:not([disabled]):not([aria-pressed="true"]) {
+  background: var(--pill);
+  color: var(--pill-fg);
+}
+.question-options:not([data-checklist]) .question-option:first-child:not([disabled]):not([aria-pressed="true"]) .question-option-description { color: inherit; }
+.question-options:not([data-checklist]) .question-option:first-child:not([disabled]):not([aria-pressed="true"]):hover { filter: brightness(1.06); }
+/* Keycaps use opaque token pairs so translucent card surfaces can't bleed through. */
+.question-options:not([data-checklist]) .question-option-badge {
+  background: var(--bg-elevated);
+  color: var(--fg);
+  border-color: color-mix(in srgb, currentColor 55%, transparent);
+  font-weight: 600;
+}
+.question-options:not([data-checklist]) .question-option:first-child:not([disabled]):not([aria-pressed="true"]) .question-option-badge {
+  background: var(--pill-fg);
+  color: var(--pill);
+  border-color: transparent;
+}
 .question-option-copy { text-align: center; }
 
 /* Writing row: one pill, like sending a message. */
