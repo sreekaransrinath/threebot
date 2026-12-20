@@ -781,30 +781,34 @@ html[data-ui-style="grokbot"][data-palette="grokbot"] .update-button[data-update
     background: var(--bg-active);
   }
 
-  /* Authentic 3-column centered floating pinned avatars on phones. */
+  /* Equal-height tiles keep faces aligned when only one Bot has a role label. */
   html[data-ui-style="grokbot"] .mobile-home .pinned-bots {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px 8px;
-    padding: 8px 16px 18px;
+    gap: 8px;
+    padding: 8px 16px;
     justify-items: center;
   }
 
-  html[data-ui-style="grokbot"] .mobile-home .pinned-bot {
+  html[data-ui-style="grokbot"] .mobile-home .pinned-bots > div {
     width: 100%;
     max-width: 112px;
+    min-width: 0;
+  }
+
+  html[data-ui-style="grokbot"] .mobile-home .pinned-bot {
+    height: 100%;
     flex-direction: column;
-    justify-content: center;
-    align-items: center;
     gap: 8px;
-    padding: 6px 4px;
-    border: 0;
-    border-radius: 18px;
-    background: transparent;
+    padding: 10px 4px 8px;
+    border-color: var(--sand-border-tertiary, var(--border));
+    border-radius: 16px;
+    background: var(--sand-bg-secondary, var(--bg-card));
   }
 
   html[data-ui-style="grokbot"] .mobile-home .pinned-bot:active {
-    background: var(--bg-hover);
+    background: var(--sand-bg-secondary-hover, var(--bg-active));
+    border-color: var(--sand-border-primary, var(--border-strong));
   }
 
   html[data-ui-style="grokbot"] .mobile-home .pinned-bot > span:last-child {
@@ -815,8 +819,8 @@ html[data-ui-style="grokbot"][data-palette="grokbot"] .update-button[data-update
   }
 
   html[data-ui-style="grokbot"] .mobile-home .bot-section-title {
-    height: 34px;
-    padding: 8px 20px 4px;
+    height: 44px;
+    padding: 0 20px;
     font-size: 13px;
     font-weight: var(--sand-font-weight-medium);
     text-transform: none;

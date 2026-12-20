@@ -276,6 +276,12 @@ test("phone header CSS: one 72px row that wraps, 44px targets, and no fixed clea
   assert.match(rule(mobile, ".mobile-home .mobile-work"), /min-height:\s*44px/);
   assert.match(rule(grokbot, 'html[data-ui-style="grokbot"] .mobile-home .sidebar-header > .mobile-work'), /min-height:\s*44px/, "the grokbot theme's 30px desktop header buttons don't shrink Work");
   assert.doesNotMatch(grokbot, /\.mobile-home \.sidebar-header\s*\{[^}]*height:\s*\d+px/);
+  for (const [css, selector] of [[threebot, ".mobile-home .bot-section-title"], [grokbot, 'html[data-ui-style="grokbot"] .mobile-home .bot-section-title']]) {
+    const title = rule(css, selector);
+    assert.match(title, /height:\s*44px/, "phone section headers have a full touch row");
+    assert.match(title, /padding:\s*0 \d+px;/, "block padding would shrink the full-height Rooms button");
+  }
+  assert.match(rule(threebot, ".mobile-home .room-list button[aria-expanded]"), /min-height:\s*44px/, "nested Room sections are touch targets too");
   // The desktop sidebar header and the iPhone safe area (the root pads it) are untouched.
   assert.match(layout, /\.sidebar-header \{ height: 60px; padding-inline: 16px; \}/);
   assert.doesNotMatch(header, /safe-area/);
