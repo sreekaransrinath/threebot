@@ -507,6 +507,11 @@ test('a completed Library listing does not wait indefinitely for transcript hist
   await mount(h(Library, { bot }));
   assert.doesNotMatch(container.textContent, /Loading…/);
   assert.match(container.textContent, /Files and Pages shared with Example appear here/);
+  const empty = container.querySelector('[data-empty-state]');
+  assert.equal(empty?.dataset.emptyState, 'centered', 'an empty Library centers its explanation on the canvas');
+  assert.equal(empty.getAttribute('role'), 'status');
+  assert.ok(empty.classList.contains('text-muted'), 'the explanation stays muted');
+  assert.equal(empty.firstElementChild?.getAttribute('aria-hidden'), 'true', 'the icon is decorative');
 });
 
 test('Library ages and groups use actual timestamps and leave undated rows unlabeled', () => {

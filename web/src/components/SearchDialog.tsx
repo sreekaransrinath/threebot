@@ -24,6 +24,7 @@ import { WorkspaceResourceViewer } from "./WorkspaceResource";
 import type { Bot, DetailsTab, ModelSelection, Provider } from "../lib/types";
 import type { RoomSummary } from "../lib/rooms";
 import { useT, type MessageKey } from "../i18n";
+import { EmptyState } from "./EmptyState";
 
 type Filter = SearchFilter;
 const FILTERS: Filter[] = ["All", "Actions", "Bots", "Rooms", "Messages", "Routines", "Files", "Apps"];
@@ -392,7 +393,11 @@ export function SearchDialog() {
       <div ref={resultsRef} id={listId} onScroll={(event) => { if (!models) useApp.setState({ searchSession: { ...useApp.getState().searchSession, scrollTop: event.currentTarget.scrollTop } }); }} style={{ order: 2 }} role="listbox" aria-label={models ? t("settings.pane.models") : t("nav.commandPalette.resultsAria")} className="search-results scroll-thin max-h-[380px] overflow-y-auto p-1.5">
         {loading && <p role="status" className="px-3 py-2 text-[13px] text-muted">{t("nav.commandPalette.searching")}</p>}
         {errors.length > 0 && <p role="alert" className="px-3 py-2 text-[12px] text-muted">{errors.slice(0, 3).join(" ")}</p>}
-        {!loading && flat.length === 0 && <div className="grid h-full min-h-[120px] place-content-center justify-items-center gap-3 py-8 text-center text-[15px] text-muted"><Search size={28} aria-hidden="true" />{(view === "Messages" || view === "Files" || view === "Apps") && needle.length < MIN_MESSAGE_QUERY ? t("nav.commandPalette.typeToSearch") : t("common.noMatches")}</div>}
+        {!loading && flat.length === 0 && (
+          <EmptyState role="status" icon={Search} className="h-full min-h-[120px] justify-center py-8">
+            {(view === "Messages" || view === "Files" || view === "Apps") && needle.length < MIN_MESSAGE_QUERY ? t("nav.commandPalette.typeToSearch") : t("common.noMatches")}
+          </EmptyState>
+        )}
         {sections.map((section) => [
           // Each option names its kind, so the header is for sighted scanning only.
           <div key={`section:${section.label}`} aria-hidden="true" className="px-2.5 pt-2.5 pb-1 text-[11.5px] font-medium text-faint">{section.label}</div>,

@@ -69,6 +69,27 @@ const button = (name) => [...document.querySelectorAll("button")].find((el) => e
 const click = async (el) => { assert.ok(el, "control exists"); await act(async () => el.click()); };
 const key = (k) => act(async () => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
 
+// One empty-state pattern: a decorative icon beside muted text, inline at the start of a list.
+const emptyStates = () => [...host.querySelectorAll("[data-empty-state]")] as HTMLElement[];
+const assertQuietEmpty = (el: HTMLElement, text: string) => {
+  assert.equal(el.textContent, text);
+  assert.equal(el.dataset.emptyState, "compact", `${text} sits at the start of its list, not centered`);
+  assert.ok(el.classList.contains("text-muted") && !el.classList.contains("text-fg"), `${text} is muted`);
+  const icon = el.firstElementChild;
+  assert.equal(icon?.getAttribute("aria-hidden"), "true", "the icon is decorative");
+  assert.ok(icon?.querySelector("svg"), "an icon renders");
+};
+
+test("with no Bots, the Rooms and Bots empty states share one layout and Rooms does not suggest group chat", async () => {
+  useApp.setState({ bots: {}, rooms: {} });
+  await render(Sidebar, { wide: false }, []);
+  const states = emptyStates();
+  assert.deepEqual(states.map((el) => el.textContent), ["No rooms yet", "No Bots yet."]);
+  for (const el of states) assertQuietEmpty(el, el.textContent);
+  assert.ok(!host.textContent.includes("group chat"), "no group chat suggestion without Bots to invite");
+  assert.ok(button("Create your first Bot") && button("Browse Templates"), "both first-run actions stay");
+});
+
 test("the sidebar shows Needs you with the live count only while something waits, and opens Work", async () => {
   await render(Sidebar, { wide: false }, rows);
   const work = button("Work");

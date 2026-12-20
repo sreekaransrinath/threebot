@@ -11,6 +11,7 @@ import { workspaceClient } from "../lib/workspaceTransport";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { WorkspaceResourceViewer } from "./WorkspaceResource";
 import type { Bot } from "../lib/types";
+import { EmptyState } from "./EmptyState";
 
 const LIBRARY_FILTERS = ["All", "Pages", "Media", "Links", "Files"];
 
@@ -76,7 +77,11 @@ export function Library({ bot }: { bot: Bot }) {
         })}
       </div>
     </section>)}
-    {files === null ? <div className="py-6 text-center text-[13px] text-muted">{t("common.loading")}</div> : !visible.length ? <div className="rounded-2xl bg-card px-5 py-10 text-center text-[14px] text-muted"><LibraryIcon size={26} className="mx-auto mb-3" />{needle ? t("chat.library.noMatches", { query: query.trim() }) : filter === "All" ? `Files and Pages shared with ${bot.name} appear here.` : `No ${filter.toLowerCase()} yet.`}</div> : null}
+    {files === null ? <div className="py-6 text-center text-[13px] text-muted">{t("common.loading")}</div> : !visible.length ? (
+      <EmptyState role="status" icon={needle ? Search : LibraryIcon} className="py-10">
+        {needle ? t("chat.library.noMatches", { query: query.trim() }) : filter === "All" ? `Files and Pages shared with ${bot.name} appear here.` : `No ${filter.toLowerCase()} yet.`}
+      </EmptyState>
+    ) : null}
     {error && <p role="status" className="mt-3 text-[13px] text-muted">Couldn't load workspace files. Conversation links and attachments are still available. <button className="underline" onClick={() => setAttempt((value) => value + 1)}>Retry</button></p>}
     </div>
     {opened && <WorkspaceResourceViewer scopeThreadId={mainKey} resource={opened.resource} title={opened.title} fileKind={opened.kind === "media" ? opened.detail === "Video" ? "video" : "image" : undefined} onClose={() => setOpened(null)} />}
