@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { ArrowLeft, ArrowRight, Monitor, RotateCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Monitor, MonitorOff, RotateCw, WifiOff } from "lucide-react";
 import { Spinner } from "./ui";
 import { useT } from "../i18n";
 import { botMainThreadKey, useApp } from "../store";
@@ -8,6 +8,7 @@ import { browserStreamUrl, watchBrowser, type BrowserState } from "../lib/previe
 import { frameCapFor, useComputerDock, type ComputerZoom } from "../lib/computerDock";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import type { Bot } from "../lib/types";
+import "./Computer.css";
 
 // The Bot's computer: T3's headless browser on the server, streamed as JPEG frames over
 // /api/preview-stream/ws. Watching is read-only; "Take control" forwards mouse and keys.
@@ -139,6 +140,7 @@ const MODIFIERS = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shi
   (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
 const BUTTONS = ["left", "middle", "right"] as const;
 
+export type ComputerFeed = "connecting" | "live" | "reconnecting" | "gone" | "error" | "paused";
 export type ComputerControl = { canOperate: boolean; controller: "agent" | "you" | "another-viewer" | "unclaimed" };
 type Point = { x: number; y: number; scaleX: number; scaleY: number };
 type MouseButton = typeof BUTTONS[number];
@@ -149,7 +151,30 @@ const MULTI_CLICK_SLOP_PX = 4;
 const TEXT_LIMIT = 10_000; // ServerBrowser dispatchViewerInput limits each text message in UTF-16 units.
 const CONTROL_KEYS = [{ key: "Enter", code: "Enter", keyCode: 13 }, { key: "Backspace", code: "Backspace", keyCode: 8 }, { key: "Tab", code: "Tab", keyCode: 9 }, { key: "Escape", code: "Escape", keyCode: 27 }] as const;
 
-export function ComputerScreen({ threadId, tabId, interactive, url = "", className, zoom = "fit", zoomFactor = 1, keyboardPanel = true, onControl }: { threadId: string; tabId: string; interactive: boolean; url?: string; className?: string; zoom?: ComputerZoom; /** The tab's page zoom in T3 (preview zoomFactor). */ zoomFactor?: number; /** The on-screen text entry for touch keyboards; it still appears to keep text a paste couldn't send. */ keyboardPanel?: boolean; onControl?: (control: ComputerControl | null) => void }) {
+export function ComputerNotice({ icon, title, detail, children, error }: {
+  icon: React.ReactNode; title: string; detail?: string; children?: React.ReactNode; error?: boolean;
+}) {
+  return <div className="computer-notice">
+    <div>
+      <div aria-hidden="true">{icon}</div>
+      <strong role={error ? "alert" : "status"}>{title}</strong>
+      {detail && <p>{detail}</p>}
+      {children}
+    </div>
+  </div>;
+}
+
+export function ComputerScreen({ threadId, tabId, interactive, url = "", className, zoom = "fit", zoomFactor = 1, keyboardPanel = true, onControl, onFeed, closedAction, thumbnail }: {
+  threadId: string; tabId: string; interactive: boolean; url?: string; className?: string; zoom?: ComputerZoom;
+  /** The tab's page zoom in T3 (preview zoomFactor). */
+  zoomFactor?: number;
+  /** The on-screen text entry for touch keyboards; it still appears to keep text a paste couldn't send. */
+  keyboardPanel?: boolean;
+  onControl?: (control: ComputerControl | null) => void;
+  onFeed?: (feed: ComputerFeed) => void;
+  closedAction?: React.ReactNode;
+  thumbnail?: boolean;
+}) {
   const t = useT();
   const img = useRef<HTMLImageElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -194,7 +219,8 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
   const [addressError, setAddressError] = useState<string | null>(null);
   const [textError, setTextError] = useState<string | null>(null);
   const textHintId = useId();
-  const [state, setState] = useState<"connecting" | "live" | "reconnecting" | "gone" | "error">("connecting");
+  const [state, setState] = useState<Exclude<ComputerFeed, "paused">>("connecting");
+  useEffect(() => { onFeed?.(visible ? state : "paused"); }, [onFeed, state, visible]);
   const [hasFrame, setHasFrame] = useState(false);
   const [page, setPage] = useState(viewport.current);
   const [failure, setFailure] = useState<string | null>(null);
@@ -751,10 +777,10 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
 
   const actual = zoom === "actual";
   const count = { count: text.length.toLocaleString(), limit: TEXT_LIMIT.toLocaleString() };
-  const navButton = "grid size-10 shrink-0 place-items-center rounded-full bg-white/10 text-white disabled:opacity-40";
+  const navButton = "computer-nav-button";
   return (
-    <div className={clsx("computer-screen relative flex flex-col overflow-hidden bg-black", className)}>
-      {canInput && <form className="flex shrink-0 gap-2 px-3 pb-2" onSubmit={event => {
+    <div className={clsx("computer-screen relative flex flex-col overflow-hidden", className)}>
+      {canInput && <form className="computer-nav flex shrink-0 items-center gap-1 px-2 pb-2" onSubmit={event => {
         event.preventDefault();
         try {
           const next = new URL(address.includes(":") ? address.trim() : `https://${address.trim()}`);
@@ -763,30 +789,36 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
         } catch { setAddressError(t("computer.addressInvalid")); }
       }}>
         <button type="button" aria-label={t("computer.back")} title={t("computer.back")} className={navButton} onClick={() => send({ type: "history", delta: -1 })}><ArrowLeft size={17} /></button>
-        <button type="button" aria-label={t("computer.forward")} title={t("computer.forward")} className={clsx(navButton, "max-sm:hidden")} onClick={() => send({ type: "history", delta: 1 })}><ArrowRight size={17} /></button>
+        <button type="button" aria-label={t("computer.forward")} title={t("computer.forward")} className={navButton} onClick={() => send({ type: "history", delta: 1 })}><ArrowRight size={17} /></button>
         <button type="button" aria-label={t("computer.reload")} title={t("computer.reload")} className={navButton} onClick={() => send({ type: "reload" })}><RotateCw size={16} /></button>
-        <input aria-label={t("computer.address")} aria-invalid={addressError ? true : undefined} type="text" inputMode="url" autoComplete="off" value={address} onChange={event => setAddress(event.target.value)} placeholder={t("computer.addressPlaceholder")} className="h-10 min-w-0 flex-1 rounded-full bg-white/10 px-4 text-base text-white outline-none focus:ring-1 focus:ring-white/50" />
-        <button type="submit" className="min-h-10 rounded-full bg-white/10 px-4 text-[13px] text-white">{t("computer.go")}</button>
+        <input aria-label={t("computer.address")} aria-invalid={addressError ? true : undefined} type="text" inputMode="url" autoComplete="off" value={address} onChange={event => setAddress(event.target.value)} placeholder={t("computer.addressPlaceholder")} spellCheck={false} name="address" className="computer-field min-w-0 flex-1 px-3 text-base" />
+        <button type="submit" className="computer-key">{t("computer.go")}</button>
       </form>}
-      {addressError && <p role="alert" className="shrink-0 px-4 pb-2 text-[13px] text-white/70">{addressError}</p>}
-      <div ref={box} className={clsx("relative min-h-0 flex-1", actual && "overflow-auto overscroll-contain")}>
-        <img ref={img} alt={t("computer.screenAlt")} draggable={false} tabIndex={canInput ? 0 : -1}
-          onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={pointerEnd} onLostPointerCapture={() => releasePress(true)}
-          onBlur={() => { cancelMove(); releasePress(true); releaseKeys(); lastClick.current = null; }}
-          onContextMenu={event => canInput && event.preventDefault()} onKeyDown={key("down")} onKeyUp={key("up")}
-          onPaste={event => { if (!canInput) return; event.preventDefault(); const value = event.clipboardData.getData("text"); if (value && !queueText(value)) setText(draft => draft + value); }}
-          style={{ touchAction: canInput ? "none" : "auto", ...(actual ? { width: page.width, height: page.height, maxWidth: "none" } : {}) }}
-          className={clsx("block outline-none select-none transition-opacity", actual ? "mx-auto object-contain" : "h-full w-full object-contain", canInput && "cursor-default", !hasFrame ? "opacity-0" : state !== "live" && "opacity-40")} />
-        {state === "reconnecting" && <div role="status" className="pointer-events-none absolute inset-x-0 top-3 flex justify-center"><span className="inline-flex items-center gap-2 rounded-full bg-black/75 px-3 py-1.5 text-[12px] text-white/85"><Spinner size={12} />{t("computer.reconnecting")}</span></div>}
-        {state !== "live" && state !== "reconnecting" && !(state === "connecting" && hasFrame) && <div role="status" className="absolute inset-0 grid place-items-center text-center text-[13px] text-white/70"><div>{state === "connecting" ? <Spinner size={18} /> : state === "gone" ? t("computer.pageClosed") : failure ?? t("computer.connectFailed")}{state === "error" && <button type="button" className="mx-auto mt-4 block rounded-full bg-white/10 px-4 py-2" onClick={() => setAttempt(value => value + 1)}>{t("computer.reconnect")}</button>}</div></div>}
+      {addressError && <p role="alert" className="computer-message">{addressError}</p>}
+      <div className="computer-viewport relative flex min-h-0 flex-1 flex-col">
+        <div ref={box} className={clsx("relative min-h-0 flex-1", actual && "overflow-auto overscroll-contain")}>
+          <img ref={img} alt={t("computer.screenAlt")} draggable={false} tabIndex={canInput ? 0 : -1}
+            onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={pointerEnd} onLostPointerCapture={() => releasePress(true)}
+            onBlur={() => { cancelMove(); releasePress(true); releaseKeys(); lastClick.current = null; }}
+            onContextMenu={event => canInput && event.preventDefault()} onKeyDown={key("down")} onKeyUp={key("up")}
+            onPaste={event => { if (!canInput) return; event.preventDefault(); const value = event.clipboardData.getData("text"); if (value && !queueText(value)) setText(draft => draft + value); }}
+            style={{ touchAction: canInput ? "none" : "auto", ...(actual ? { width: page.width, height: page.height, maxWidth: "none" } : {}) }}
+            className={clsx("block select-none motion-safe:transition-opacity", actual ? "mx-auto object-contain" : "h-full w-full object-contain", canInput && "cursor-default", !hasFrame ? "opacity-0" : state !== "live" && "opacity-40")} />
+        </div>
+        {state === "connecting" && !hasFrame && <ComputerNotice icon={<Spinner size={22} />} title={t("common.connecting")} />}
+        {state === "reconnecting" && <div role="status" className="computer-reconnecting"><Spinner size={16} />{t("computer.reconnecting")}</div>}
+        {state === "gone" && <ComputerNotice icon={<MonitorOff size={26} />} title={t("computer.pageClosed")}>{closedAction}</ComputerNotice>}
+        {state === "error" && <ComputerNotice error icon={<WifiOff size={26} />} title={t("computer.connectFailed")} detail={failure ?? undefined}>
+          {!thumbnail && <button type="button" className="computer-primary" onClick={() => setAttempt(value => value + 1)}>{t("computer.reconnect")}</button>}
+        </ComputerNotice>}
       </div>
-      {interactive && ((keyboardPanel && canInput) || text.length > 0 || textError) && <div className="shrink-0 space-y-2 border-t border-white/15 bg-black p-2 text-[13px]">
+      {interactive && ((keyboardPanel && canInput) || text.length > 0 || textError) && <div className="computer-keyboard shrink-0 space-y-1 p-2 text-[13px]">
         <form className="flex items-start gap-2" onSubmit={event => { event.preventDefault(); if (queueText(text)) setText(""); }}>
-          <textarea aria-label={t("computer.typeLabel")} aria-describedby={textHintId} aria-invalid={text.length > TEXT_LIMIT || undefined} placeholder={t("computer.typePlaceholder")} value={text} onChange={event => { setText(event.target.value); setTextError(null); }} rows={2} autoComplete="off" className="min-w-0 flex-1 rounded-lg bg-white/10 px-3 py-2 text-base text-white outline-none focus:ring-1 focus:ring-white/50" />
-          <button type="submit" disabled={!canInput || !text || text.length > TEXT_LIMIT} className="rounded-lg bg-white px-3 py-2 text-black disabled:opacity-40">{t("computer.send")}</button>
+          <textarea aria-label={t("computer.typeLabel")} aria-describedby={textHintId} aria-invalid={text.length > TEXT_LIMIT || undefined} placeholder={t("computer.typePlaceholder")} value={text} onChange={event => { setText(event.target.value); setTextError(null); }} rows={1} name="text" autoComplete="off" className="computer-field min-w-0 flex-1 px-3 py-2 text-base" />
+          <button type="submit" disabled={!canInput || !text || text.length > TEXT_LIMIT} className="computer-primary">{t("computer.send")}</button>
         </form>
-        <p id={textHintId} role={text.length > TEXT_LIMIT || textError ? "alert" : undefined} className="text-white/70">{text.length > TEXT_LIMIT ? t("computer.textTooLong", count) : textError ?? (!canInput ? t("computer.textNeedsControl") : t("computer.textCount", count))}</p>
-        <div className="flex gap-2 overflow-x-auto">{CONTROL_KEYS.map(command => <button key={command.key} type="button" disabled={!canInput} className="min-h-9 rounded-lg bg-white/10 px-3 disabled:opacity-40" onClick={() => { flushInput(); send({ type: "key", action: "down", ...command, ...(command.key === "Enter" ? { text: "\r" } : {}), modifiers: 0 }); send({ type: "key", action: "up", ...command, modifiers: 0 }); }}>{command.key}</button>)}</div>
+        <p id={textHintId} role={text.length > TEXT_LIMIT || textError ? "alert" : undefined} className="computer-secondary">{text.length > TEXT_LIMIT ? t("computer.textTooLong", count) : textError ?? (!canInput ? t("computer.textNeedsControl") : t("computer.textCount", count))}</p>
+        <div className="flex flex-wrap gap-1">{CONTROL_KEYS.map(command => <button key={command.key} type="button" disabled={!canInput} className="computer-key" onClick={() => { flushInput(); send({ type: "key", action: "down", ...command, ...(command.key === "Enter" ? { text: "\r" } : {}), modifiers: 0 }); send({ type: "key", action: "up", ...command, modifiers: 0 }); }}>{command.key}</button>)}</div>
       </div>}
     </div>
   );
@@ -819,15 +851,15 @@ export function ComputerThumbnail({ bot }: { bot: Bot }) {
   const label = desktop ? t("computer.openDesktop", name) : collapsed ? t("computer.show", name) : t("computer.openBrowserOf", name);
   const placeholder = desktop ? t("computer.remoteDesktop") : collapsed ? label : !preview ? t("computer.browser")
     : state.kind === "loading" ? t("computer.checking") : state.kind === "error" ? t("computer.unavailable") : t("computer.noTabs");
-  return <div>
+  return <div className="computer-thumbnail">
     <button type="button" onClick={open} aria-label={label} className="block w-full overflow-hidden rounded-2xl border border-line bg-card text-left">
-      {tab && threadId ? <ComputerScreen threadId={threadId} tabId={tab.tabId} interactive={false} className="pointer-events-none aspect-[16/10] w-full" /> : (
-        <div className="grid aspect-[16/10] place-items-center p-4 text-center text-[13px] text-muted">
-          <div><Monitor size={22} className="mx-auto mb-2 opacity-60" />{placeholder}</div>
+      {tab && threadId ? <ComputerScreen threadId={threadId} tabId={tab.tabId} interactive={false} thumbnail className="pointer-events-none aspect-[16/10] w-full" /> : (
+        <div className="grid aspect-[16/10] place-items-center p-4 text-center text-[13px] computer-secondary">
+          <div><Monitor size={22} className="mx-auto mb-2" />{placeholder}</div>
         </div>
       )}
     </button>
-    {!desktop && <div className="mt-2 flex items-center px-1 text-[12px] text-muted">
+    {!desktop && <div className="mt-1 flex items-center px-1 text-[12px] computer-secondary">
       <span className="min-w-0 flex-1 truncate">{tab ? tab.title || tab.url : t("computer.panelLabel", name)}</span>
       <button type="button" onClick={open} className="ml-2 shrink-0 text-fg hover:underline">{t(collapsed ? "common.show" : "common.open")}</button>
     </div>}

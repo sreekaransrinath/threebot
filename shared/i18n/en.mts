@@ -1515,7 +1515,7 @@ export const en = {
   "computer.openInNewTab": "Open in new tab",
   "computer.watching": "Watching",
   "computer.requesting": "Requesting control…",
-  "computer.youControl": "You're in control",
+  "computer.youControl": "You have control",
   "computer.readOnly": "Read-only",
   "computer.anotherViewer": "Another viewer has control",
   "computer.takeControl": "Take control",

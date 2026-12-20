@@ -70,11 +70,11 @@ export function ComputerDock({ bot, threadId }: { bot: Bot; threadId: string | n
   return <>
     <DockDivider width={shown} max={max} />
     <div ref={anchor} className="computer-dock" style={{ width: shown }}>
-      <Suspense fallback={<div className="grid flex-1 place-items-center"><Spinner size={18} /></div>}>
+      <Suspense fallback={<div role="status" className="m-auto flex items-center gap-2 text-[14px]"><Spinner size={18} />{t("computer.checking")}</div>}>
         <ComputerView key={`${bot.slug}:${threadId}`} bot={bot} threadId={threadId} variant="dock" actions={<>
-          <IconButton aria-label={t("computer.expand")} aria-pressed={expanded} title={expanded ? t("computer.restore") : t("computer.expand")} onClick={() => setComputerExpanded(!expanded)} className="text-white/70">{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</IconButton>
-          <IconButton aria-label={t("computer.collapse")} title={t("computer.collapse")} onClick={() => setComputerCollapsed(true)} className="text-white/70"><PanelRightClose size={17} /></IconButton>
-          <IconButton aria-label={t("computer.closePanel")} title={t("computer.closePanel")} onClick={close} className="text-white/70"><X size={17} /></IconButton>
+          <IconButton aria-label={t("computer.expand")} aria-pressed={expanded} title={expanded ? t("computer.restore") : t("computer.expand")} onClick={() => setComputerExpanded(!expanded)}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</IconButton>
+          <IconButton aria-label={t("computer.collapse")} title={t("computer.collapse")} onClick={() => setComputerCollapsed(true)}><PanelRightClose size={17} /></IconButton>
+          <IconButton aria-label={t("computer.closePanel")} title={t("computer.closePanel")} onClick={close}><X size={17} /></IconButton>
         </>} />
       </Suspense>
     </div>
