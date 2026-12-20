@@ -20,6 +20,15 @@
   --dot-unread: #f2f0fb;
   --dot-unread-text: #f2f0fb;
 }
+[data-palette="warm-parchment"], [data-palette="studio-slate"], [data-palette="midnight-glass"] {
+  --dot-needs-you: var(--attention);
+  --dot-needs-you-text: var(--attention);
+  --dot-failed: var(--danger);
+  --dot-failed-seen: var(--fg-muted);
+  --dot-failed-text: var(--danger);
+  --dot-unread: var(--accent);
+  --dot-unread-text: var(--accent);
+}
 /* Graphite is its own dark face; state it explicitly so a future palette change cannot drift. */
 .dark[data-palette="graphite"] {
   --dot-needs-you: #f0a030;

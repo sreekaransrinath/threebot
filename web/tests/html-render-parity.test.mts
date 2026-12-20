@@ -312,6 +312,12 @@ test("WCAG 3:1 graphicColorOn contrast solver handles hex, rgb, hsl, oklch, and 
     [false, "ember"],
     [true, "iris"],
     [false, "iris"],
+    [true, "warm-parchment"],
+    [false, "warm-parchment"],
+    [true, "studio-slate"],
+    [false, "studio-slate"],
+    [true, "midnight-glass"],
+    [false, "midnight-glass"],
   ];
 
   for (const [dark, palette] of cases) {
