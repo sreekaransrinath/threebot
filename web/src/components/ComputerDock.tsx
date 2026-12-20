@@ -82,11 +82,11 @@ export function ComputerDock({ bot, threadId }: { bot: Bot; threadId: string | n
 }
 
 /** A draggable, keyboard-operable edge between chat and the panel. The panel is on the right, so Left widens it. */
-function DockDivider({ width, max }: { width: number; max: number }) {
+export function DockDivider({ width, max, label, onResize = setComputerWidth }: { width: number; max: number; label?: string; onResize?: (value: number, persist: boolean) => void }) {
   const t = useT();
   const start = useRef<{ x: number; width: number; latest?: number } | null>(null);
   useEffect(() => () => document.documentElement.classList.remove("resizing-columns"), []);
-  const resize = (next: number, persist = true) => setComputerWidth(Math.min(max, next), persist);
+  const resize = (next: number, persist = true) => onResize(Math.min(max, next), persist);
   const finish = () => {
     if (!start.current) return;
     const { latest } = start.current;
@@ -94,7 +94,7 @@ function DockDivider({ width, max }: { width: number; max: number }) {
     if (latest !== undefined) resize(latest);
     document.documentElement.classList.remove("resizing-columns");
   };
-  return <div className="computer-dock-divider" role="separator" tabIndex={0} aria-label={t("computer.resize")} aria-orientation="vertical" aria-valuemin={DOCK_LIMITS.min} aria-valuemax={max} aria-valuenow={width}
+  return <div className="computer-dock-divider" role="separator" tabIndex={0} aria-label={label ?? t("computer.resize")} aria-orientation="vertical" aria-valuemin={DOCK_LIMITS.min} aria-valuemax={max} aria-valuenow={width}
     onPointerDown={event => { if (!event.isPrimary || event.button !== 0) return; event.preventDefault(); start.current = { x: event.clientX, width }; event.currentTarget.setPointerCapture?.(event.pointerId); document.documentElement.classList.add("resizing-columns"); }}
     onPointerMove={event => {
       const drag = start.current;

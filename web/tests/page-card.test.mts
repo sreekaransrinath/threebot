@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const channels = [];
 globalThis.MessageChannel = class extends MessageChannel { constructor() { super(); channels.push(this); } };
 const window = domWindow(new Window({ url: 'https://page-card.test/', settings: { navigation: { disableChildFrameNavigation: true } } }));
-for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'localStorage', 'requestAnimationFrame', 'cancelAnimationFrame']) Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
+for (const key of ['window', 'getComputedStyle', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'localStorage', 'requestAnimationFrame', 'cancelAnimationFrame']) Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const cardStyle = document.createElement('style');
 cardStyle.textContent = await readFile(new URL('../src/components/PageCard.css', import.meta.url), 'utf8');
@@ -20,10 +20,10 @@ const directory = await mkdtemp(join(tmpdir(), 'bot-page-card-'));
 const source = fileURLToPath(new URL('../src/', import.meta.url));
 const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, ssr: { noExternal: true },
   plugins: [{ name: 'page-card-test', resolveId: id => id.endsWith('virtual:page-card-test') ? '\0page-card-test' : undefined,
-    load: id => id === '\0page-card-test' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { PageCard } from ${JSON.stringify(`${source}components/Cards.tsx`)}; export { t3 } from ${JSON.stringify(`${source}lib/t3.ts`)};` : undefined }],
+    load: id => id === '\0page-card-test' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { ArtifactHost } from ${JSON.stringify(`${source}components/ArtifactHost.tsx`)}; export { PageCard } from ${JSON.stringify(`${source}components/Cards.tsx`)}; export { t3 } from ${JSON.stringify(`${source}lib/t3.ts`)};` : undefined }],
   build: { ssr: 'virtual:page-card-test', write: false, rollupOptions: { output: { entryFileNames: 'entry.mjs', chunkFileNames: '[name]-[hash].mjs' } } } });
 for (const output of bundle.output) { const path = join(directory, output.fileName); await mkdir(dirname(path), { recursive: true }); await writeFile(path, output.type === 'chunk' ? output.code : output.source); }
-const { createElement: h, act, createRoot, PageCard, t3 } = await import(pathToFileURL(join(directory, 'entry.mjs')).href);
+const { createElement: h, act, createRoot, ArtifactHost, PageCard, t3 } = await import(pathToFileURL(join(directory, 'entry.mjs')).href);
 const entry = { kind: 'page', id: 'counter-item', attachmentId: 'counter-file', title: 'Sample counter card', heights: [], height: 480 };
 const html = '<!doctype html><html><head><title>Counter</title></head><body><h1>Counter</h1><button onclick="this.textContent=Number(this.textContent)+1">0</button></body></html>';
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -198,4 +198,67 @@ test('Page CSP cannot be bypassed by a commented-out head tag or existing theme 
   await render({ ...entry, attachmentId: 'existing-theme' });
   assert.match(host.querySelector('iframe').srcdoc, /^<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none';/);
   assert.doesNotMatch(host.querySelector('iframe').srcdoc, /<style id="t3-theme">old<\/style>/);
+});
+
+async function openDock() {
+  await click(host.querySelector('[aria-label="Open beside chat"]'));
+  for (let i = 0; i < 200 && !host.querySelector('aside iframe'); i++) {
+    await act(async () => new Promise<void>(resolve => setTimeout(resolve, 10)));
+  }
+  assert.ok(host.querySelector('aside iframe'));
+}
+
+test('dock keeps chat mounted and waits for consent before replacing an interactive page', async () => {
+  const show = (attachmentId: string) => settle(() => root.render(h(ArtifactHost, { narrow: false, threadId: 'chat' },
+    h('textarea', { defaultValue: 'draft' }), h(PageCard, { entry: { ...entry, attachmentId } }))));
+  await show('first');
+  const draft = host.querySelector('textarea');
+  await openDock();
+  const frame = () => host.querySelector('aside iframe');
+  assert.equal(frame().getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(host.querySelector('textarea'), draft);
+  assert.ok(!document.querySelector('[role=dialog]'));
+  response = () => new Response('<p>Revision two</p>');
+  await show('second');
+  assert.doesNotMatch(frame().srcdoc, /Revision two/);
+  await click(host.querySelector('[aria-label="Show updated page"]'));
+  assert.match(frame().srcdoc, /Revision two/);
+  await click(host.querySelector('[aria-label="Close preview"]'));
+  assert.ok(!frame());
+  assert.equal(host.querySelector('textarea'), draft);
+});
+
+test('the docked preview takes focus, closes on Escape, and returns focus to its opener', async () => {
+  await settle(() => root.render(h(ArtifactHost, { narrow: false, threadId: 'focus' }, h(PageCard, { entry }))));
+  const trigger = host.querySelector('[aria-label="Open beside chat"]');
+  trigger.focus();
+  await openDock();
+  await act(async () => new Promise<void>(resolve => setTimeout(resolve, 20)));
+  const panel = host.querySelector('aside[aria-label="File preview"]');
+  assert.equal(document.activeElement, panel);
+  await settle(() => panel.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' })));
+  assert.ok(!host.querySelector('aside'));
+  await act(async () => new Promise<void>(resolve => setTimeout(resolve, 50)));
+  assert.equal(document.activeElement, host.querySelector('[aria-label="Open beside chat"]'));
+});
+
+test('the preview remembers its own width, switches to a sheet, and clears on thread change', async () => {
+  const show = (narrow: boolean, threadId = 'a') => settle(() => root.render(h(ArtifactHost, { narrow, threadId }, h(PageCard, { entry }))));
+  const edge = () => host.querySelector('[aria-label="Resize preview"]');
+  await show(false);
+  await openDock();
+  const width = Number(edge().getAttribute('aria-valuenow'));
+  await settle(() => edge().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' })));
+  await click(host.querySelector('[aria-label="Close preview"]'));
+  await openDock();
+  assert.equal(Number(edge().getAttribute('aria-valuenow')), width - 16);
+  await show(true);
+  assert.ok(!edge());
+  assert.ok(document.querySelector('[role=dialog] iframe'));
+  await click(document.querySelector('[role=dialog] [aria-label=Close]'));
+  assert.ok(!document.querySelector('[role=dialog]'));
+  await show(false);
+  await openDock();
+  await show(false, 'b');
+  assert.ok(!host.querySelector('aside'));
 });

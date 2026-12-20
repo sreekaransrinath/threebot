@@ -1,3 +1,4 @@
+import { ArtifactHost } from "./components/ArtifactHost";
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Avatar } from "./components/Avatar";
 import { Chat } from "./components/Chat";
@@ -321,6 +322,7 @@ function Shell() {
             <ErrorBoundary key={`room:${selectedRoom}`}><RoomView roomId={selectedRoom} onBack={narrow ? () => history.back() : undefined} /></ErrorBoundary>
           ) : bot ? (
             <ErrorBoundary key={bot.slug}>
+              <ArtifactHost narrow={narrow} threadId={activeThreadId}>
               {remoteLinked && activeThreadId
                 ? <RemoteThread bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />
                 : <Chat bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />}
@@ -329,6 +331,7 @@ function Shell() {
                 {!narrow && <ColumnDivider key="divider" column="details" />}
                 <LazyDetails key="details" bot={bot} threadId={remoteLinked ? botMainThreadKey(bot) : activeThreadId} />
               </div>}
+              </ArtifactHost>
             </ErrorBoundary>
           ) : settings ? (
             <Welcome onOpenWizard={() => { setWizardDismissed(false); setWizardOpen(true); }} />
