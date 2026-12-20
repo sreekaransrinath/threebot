@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
-import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
+import { Focus, ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
@@ -38,7 +38,7 @@ import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { assetUrl, botMainThreadKey, botReferenceKey, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { assetUrl, botMainThreadKey, botReferenceKey, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toggleFocusMode, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
@@ -135,12 +135,14 @@ const ConversationWork = memo(function ConversationWork({ threadId, readOnly, of
 /** Keep machine access and sharing reachable from a single conversation menu. */
 function ChatActions({ bot, threadId, archived, offline }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean }) {
   const t = useT();
+  const focused = useApp((s) => s.focusMode);
   const guestShareSupported = useT3Feature("guestShare");
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [guestOpen, setGuestOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const items: MenuItem[] = [
+    { label: t(focused ? "chat.exitFocus" : "chat.enterFocus"), icon: <Focus size={14} />, onSelect: toggleFocusMode },
     { label: t("chat.openComputer"), icon: <Monitor size={14} />, onSelect: () => openDialog({ kind: "computer", slug: bot.slug }) },
     "divider",
     ...(guestShareSupported && threadId && !archived && !offline
@@ -259,6 +261,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const timer = window.setTimeout(() => setRoutineRetry((count) => count + 1), 6_000);
     return () => window.clearTimeout(timer);
   }, [laggingRoutineReport, routineRetry, ownRoutineKey]);
+  const focusMode = useApp((s) => s.focusMode);
   const detailsOpen = useApp((s) => s.detailsOpen);
   const dialog = useApp((s) => s.dialog);
   const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);
@@ -542,6 +545,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       <span className="sr-only" role="status">{jumpStatus}</span>
       {!embedded && <header className="chat-header pointer-events-none absolute inset-x-0 top-0 z-10 flex h-[52px] items-center gap-2 bg-gradient-to-b from-[var(--bg-chat)] from-50% to-transparent px-3">
         <div className="chat-header-start flex min-w-max flex-1 items-center">
+          {focusMode && !onBack && <button type="button" className="focus-exit pointer-events-auto" onClick={toggleFocusMode} title={`${t("chat.exitFocus")} (Esc)`} aria-keyshortcuts="Escape"><Focus size={16} aria-hidden="true" /><span>{t("chat.exitFocus")}</span></button>}
           {(onBack || isChild) && (
             <IconButton onClick={isChild ? () => selectThread(bot, shell?.lineage.parentThreadId ?? bot.mainThreadId ?? threadId) : onBack} className="chat-back pointer-events-auto shrink-0" aria-label={isChild ? t("chat.backToParentThread") : t("common.back")}>
               <ChevronLeft size={24} />

@@ -290,6 +290,8 @@ export const catalog: MessageCatalog = {
   "nav.commandPalette.kindAction": "작업",
   "nav.commandPalette.actionSwitchModel": "모델 전환…",
   "nav.commandPalette.actionShowDetails": "상세 정보 패널 표시",
+  "chat.enterFocus": "집중 모드 시작",
+  "chat.exitFocus": "집중 모드 종료",
   "nav.commandPalette.actionHideDetails": "상세 정보 패널 숨기기",
   "nav.commandPalette.actionOpenDetails": "상세 정보 열기",
   "nav.commandPalette.actionOpenMemory": "메모리 열기",

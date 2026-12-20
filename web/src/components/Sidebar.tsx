@@ -369,11 +369,11 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
             </>
           : <>
               <ProfileSwitcher />
-              <RoundButton onClick={() => openDialog("search")} title={shortcutsActive ? t("nav.searchShortcut", { shortcut: "⌘K" }) : t("common.search")} aria-label={t("common.search")}>
+              <RoundButton className="sidebar-utility" onClick={() => openDialog("search")} title={shortcutsActive ? t("nav.searchShortcut", { shortcut: "⌘K" }) : t("common.search")} aria-label={t("common.search")}>
                 <Search size={15} />
               </RoundButton>
               <button type="button" className="new-bot-button inline-flex h-8 min-w-0 items-center gap-1 rounded-full bg-pill px-3 text-[13px] font-medium text-pill-fg hover:opacity-90" onClick={openCreate} aria-haspopup="menu"><Plus className="shrink-0" size={15} /><span className="truncate">{t("common.create")}</span></button>
-              <RoundButton ref={sidebarToggleRef} className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" onClick={() => setSidebarCompact(true)} title={shortcutsActive ? t("nav.collapseSidebarShortcut", { shortcut: "⌘B" }) : t("nav.collapseSidebar")} aria-label={t("nav.collapseSidebar")} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined}><PanelLeftClose size={16} /></RoundButton>
+              <RoundButton ref={sidebarToggleRef} className="sidebar-utility focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" onClick={() => setSidebarCompact(true)} title={shortcutsActive ? t("nav.collapseSidebarShortcut", { shortcut: "⌘B" }) : t("nav.collapseSidebar")} aria-label={t("nav.collapseSidebar")} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined}><PanelLeftClose size={16} /></RoundButton>
             </>}
       </div>
 

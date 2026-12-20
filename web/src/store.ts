@@ -152,6 +152,7 @@ export {
   select,
   openExchange,
   openRoutineHandoff,
+  toggleFocusMode,
   setDetailsOpen,
   setSidebarCompact,
   setColumnWidth,

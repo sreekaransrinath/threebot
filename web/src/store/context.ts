@@ -130,6 +130,8 @@ export type State = {
   selectedThreadId: string | null;
   sidebarDrop?: { target: string; files: File[] };
   exchangeBotSlug: string | null;
+  focusMode: boolean;
+  detailsBeforeFocus: boolean;
   detailsOpen: boolean;
   sidebarCompact: boolean;
   sidebarWidth: number;
@@ -164,6 +166,9 @@ export type State = {
   /** Labs → Thread groups, per machine ("local" or its environmentId). Absent: off, unread, or a T3 Code without it. */
   threadGroups: Record<string, boolean>;
 };
+
+const savedFocus = localStorage.getItem("bot.focus") === "1";
+const savedDetails = localStorage.getItem("bot.details") !== "0";
 
 export const useApp = create<State>(() => ({
   runtimeFeatures: { shellOlderSettled: false, threadFind: false, threadResumeCompletionMarker: false, sideChats: false, threadForceStop: false, voiceTranscription: false, freshContext: false, scheduledTaskThreadModes: false, scheduledTaskGateScripts: false, htmlPreviewTheme: false },
@@ -213,7 +218,9 @@ export const useApp = create<State>(() => ({
   selectedThreadId: null,
   exchangeBotSlug: null,
   // A phone starts with details closed (the shell closes them there anyway), so it never loads them at startup.
-  detailsOpen: localStorage.getItem("bot.details") !== "0" && !(typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches),
+  focusMode: savedFocus,
+  detailsBeforeFocus: savedDetails,
+  detailsOpen: !savedFocus && savedDetails && !(typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches),
   sidebarCompact: localStorage.getItem("bot.sidebar.compact") === "1",
   sidebarWidth: columnWidth("sidebar", localStorage.getItem("bot.sidebar.width")),
   detailsWidth: columnWidth("details", localStorage.getItem("bot.details.width")),

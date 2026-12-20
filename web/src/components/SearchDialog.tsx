@@ -1,9 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, FolderKanban, Info, LayoutGrid, Library, Link2, Monitor, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
+import { Focus, Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, FolderKanban, Info, LayoutGrid, Library, Link2, Monitor, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { Modal } from "./ui";
-import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, projectsEnabled, saveSettings, selectThread, setBotModel, setDetailsOpen, setSidebarCompact, showRoom, startSideChat, toast, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
+import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, projectsEnabled, saveSettings, selectThread, setBotModel, setDetailsOpen, toggleFocusMode, setSidebarCompact, showRoom, startSideChat, toast, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
 import { appendPrompt } from "../lib/chatDrafts";
 import { botScopedKey } from "../lib/botThreads";
 import { workspaceClient } from "../lib/workspaceTransport";
@@ -97,6 +97,7 @@ export function SearchDialog() {
   const preferences = useApp((s) => s.providerModelPreferences);
   const selected = useApp((s) => s.selected);
   const selectedThreadId = useApp((s) => s.selectedThreadId);
+  const focusMode = useApp((s) => s.focusMode);
   const detailsOpen = useApp((s) => s.detailsOpen);
   const sidebarCompact = useApp((s) => s.sidebarCompact);
   const autoReview = useApp((s) => s.settings?.autoReview !== false);
@@ -200,6 +201,7 @@ export function SearchDialog() {
     if (bot) {
       const hasModels = providers.some((provider) => provider.models.length > 0);
       if (hasModels) add("model", { title: t("nav.commandPalette.actionSwitchModel"), detail: `${bot.name} · ${currentModelName(currentModel, providers, t("bots.details.defaultModel"))}`, icon: Sparkles, keywords: "change model ai llm", quick: true, run: enterModels }, "bot");
+      add("focus", { title: t(focusMode ? "chat.exitFocus" : "chat.enterFocus"), detail: bot.name, icon: Focus, shortcut: "mod+shift+f", keywords: "focus mode concentrate", quick: true, run: () => { close(); toggleFocusMode(); } }, "bot");
       add("details-toggle", { title: detailsOpen ? t("nav.commandPalette.actionHideDetails") : t("nav.commandPalette.actionShowDetails"), detail: `${bot.name} · ${t("bots.tabs.details")}`, icon: PanelRight, shortcut: "mod+alt+b", keywords: "toggle details drawer panel", quick: true, run: () => { closeForward(); setDetailsOpen(!detailsOpen); } }, "bot");
       add("details", { title: t("nav.commandPalette.actionOpenDetails"), detail: bot.name, icon: Info, keywords: "profile settings routines", run: openTab("details") }, "bot");
       add("memory", { title: t("nav.commandPalette.actionOpenMemory"), detail: bot.name, icon: Brain, keywords: "remember notes", run: openTab("memory") }, "bot");
@@ -239,7 +241,7 @@ export function SearchDialog() {
       add(`run:${task.id}`, { title: t("nav.commandPalette.actionRunRoutineTitle", { title: task.title }), detail: t("nav.commandPalette.actionRunRoutineDetail", { bot: owner.name }), icon: Play, keywords: `run now routine test ${owner.name}`, confirm: true, run: () => { close(); testRoutine(task).then(() => toast(t("bots.routines.startedToast", { title: task.title })), (error: Error) => toast(error.message || t("bots.routines.runError"))); } }, "routine");
     }
     return list;
-  }, [t, bot, threadId, selectedThreadId, threads, providers, currentModel, detailsOpen, sidebarCompact, autoReview, sideChats, projectsOn, executorOn, needs, tasks, bots, routineAlerts]);
+  }, [t, bot, threadId, selectedThreadId, threads, providers, currentModel, focusMode, detailsOpen, sidebarCompact, autoReview, sideChats, projectsOn, executorOn, needs, tasks, bots, routineAlerts]);
 
   const sections = useMemo((): Section[] => {
     const ranked = (label: string, item: Result, searchable: Searchable): Entry | null => {
@@ -340,7 +342,13 @@ export function SearchDialog() {
     if (result.kind === "app") { openApps(); return; }
     if (result.kind === "room") { showRoom(result.room.id); return; }
     if (result.kind === "message") void navigateSearchHit(result.bot, { threadId: result.threadId, messageId: result.messageId, query: needle }).catch((error: Error) => toast(error.message));
-    else if (result.bot.mainThreadId) { selectThread(result.bot, result.bot.mainThreadId, true); if (result.kind === "routine") useApp.setState({ detailsOpen: true, detailsTab: "details" }); }
+    else if (result.bot.mainThreadId) {
+      selectThread(result.bot, result.bot.mainThreadId, true);
+      if (result.kind === "routine") {
+        setDetailsOpen(true);
+        useApp.setState({ detailsTab: "details" });
+      }
+    }
   };
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     const count = flat.length;

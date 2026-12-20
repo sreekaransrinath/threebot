@@ -10,7 +10,7 @@ import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
+import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, toggleFocusMode, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
 import { t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone, rememberFirstRunDone } from "./lib/firstRun";
@@ -26,6 +26,7 @@ import "./home-avatar.css";
 import { DEFAULT_PALETTE } from "./lib/themes";
 import { resolveThemePreferences, watchThemePreferences } from "./lib/themeEngine";
 import { globalShortcutsActive } from "./lib/shortcuts";
+import { hasOpenOverlay, stopEscapeOwned } from "./lib/doubleEsc";
 import { readStoredLocale, useLocale } from "./i18n";
 import { whatsNewOnLaunch, writeLastSeenVersion } from "./lib/whatsNew";
 import { optionalView } from "./components/optionalView";
@@ -124,10 +125,26 @@ function useLocaleSync() {
 }
 
 export function handleGlobalShortcutKeydown(e: KeyboardEvent): boolean {
-  if (e.defaultPrevented || !globalShortcutsActive()) return false;
+  if (e.defaultPrevented || e.isComposing) return false;
+  const state = useApp.getState();
+  const chat = state.selected && !state.page && !state.dialog && !state.sideChat && !state.exchangeBotSlug;
+  // Escape leaves Focus only when nothing else owns it: an overlay, menu or listbox, the Computer dock,
+  // or a running turn, where Escape belongs to double-Esc Stop.
+  const inComputer = e.target instanceof Element && e.target.closest(".computer-dock, .computer-view");
+  if (chat && state.focusMode && e.key === "Escape" && !e.repeat && !inComputer && !stopEscapeOwned() && !hasOpenOverlay(document) && !document.querySelector(".app-menu")) {
+    e.preventDefault();
+    toggleFocusMode();
+    return true;
+  }
+  if (!globalShortcutsActive()) return false;
   const mod = e.metaKey || e.ctrlKey;
   if (!mod) return false;
   const key = e.key.toLowerCase();
+  if (chat && key === "f" && e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    if (!e.repeat) toggleFocusMode();
+    return true;
+  }
   if (key === "k" && !e.altKey && !e.shiftKey) {
     e.preventDefault();
     openDialog("search");
@@ -288,6 +305,7 @@ function Shell() {
     }
   }, [bot, bots, narrow, page]);
 
+  const focused = useApp((s) => s.focusMode) && !!bot && !page;
   const showSetup = (needsT3Setup || setupFlowActive) && !bot && !page;
   const noBots = Object.keys(bots).length === 0;
   const waitingForProviders = providersLoaded && providers.length === 0;
@@ -303,10 +321,10 @@ function Shell() {
     <div className="flex h-full flex-col bg-app">
       <T3HealthBanner suppressed={wizardOpen || showSetup} />
       <StaleUpdateBanner suppressed={wizardOpen} />
-      <div ref={shell} className="app-shell flex min-h-0 flex-1 bg-app">
+      <div ref={shell} data-focus-mode={focused || undefined} className="app-shell flex min-h-0 flex-1 bg-app">
       {/* On a phone the list stays mounted under an open screen, for the back swipe to reveal. */}
-      <div className={narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>
-      {!narrow && !sidebarCompact && <ColumnDivider column="sidebar" />}
+      <div className={focused && !narrow ? "hidden" : narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>
+      {!narrow && !focused && !sidebarCompact && <ColumnDivider column="sidebar" />}
       <main className={narrow ? bot || page || showSetup ? "flex min-w-0 flex-1 overflow-hidden" : "hidden" : "app-main flex min-w-0 flex-1 overflow-hidden rounded-tl-[14px] border-t border-l border-line"}>
         <Suspense fallback={<div className="grid flex-1 place-items-center bg-chat text-muted"><Spinner size={18} /></div>}>
           {showSetup ? (

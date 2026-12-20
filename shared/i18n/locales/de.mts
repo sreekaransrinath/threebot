@@ -290,6 +290,8 @@ export const catalog: MessageCatalog = {
   "nav.commandPalette.kindAction": "Aktion",
   "nav.commandPalette.actionSwitchModel": "Modell wechseln…",
   "nav.commandPalette.actionShowDetails": "Detailbereich anzeigen",
+  "chat.enterFocus": "Fokusmodus aktivieren",
+  "chat.exitFocus": "Fokusmodus verlassen",
   "nav.commandPalette.actionHideDetails": "Detailbereich ausblenden",
   "nav.commandPalette.actionOpenDetails": "Details öffnen",
   "nav.commandPalette.actionOpenMemory": "Gedächtnis öffnen",
