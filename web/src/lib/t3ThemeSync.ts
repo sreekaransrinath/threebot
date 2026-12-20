@@ -65,6 +65,9 @@ const T3_PALETTE_ALIASES: Record<string, BuiltinPaletteId> = {
   ocean: "ocean",
   ember: "ember",
   iris: "iris",
+  "warm-parchment": "warm-parchment",
+  "studio-slate": "studio-slate",
+  "midnight-glass": "midnight-glass",
 };
 
 function mapT3Appearance(raw: unknown, fallback: ThemeAppearance): ThemeAppearance {
