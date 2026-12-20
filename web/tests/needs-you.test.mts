@@ -317,6 +317,34 @@ test("Work filters by group with counts, and j/k move between rows", async () =>
   assert.match(host.textContent, /Nothing needs you\./);
 });
 
+test("Work gives inline requests the row width and keeps verified actions outside the thread link", async () => {
+  const style = document.createElement("style");
+  style.textContent = await readFile(join(src, "components/Work.css"), "utf8");
+  document.body.append(style);
+  const question = { ...approvalItem("other"), type: "user_input_request", questions: [
+    { id: "day", question: "Which day?", options: [{ label: "Tuesday" }, { label: "Thursday" }] },
+  ] };
+  useApp.setState({ threadData: { ...useApp.getState().threadData, other: {
+    loaded: true, items: { "other-item": question }, requests: { "other-request": { ...pending("other"), kind: "user_input" } },
+  } } });
+  await render(WorkPage, {}, rows);
+  const prompt = document.querySelector('[data-question-status="pending"]');
+  assert.ok(prompt?.querySelector("button"));
+  assert.equal(getComputedStyle(prompt).maxWidth, "none");
+  assert.equal(getComputedStyle(prompt).boxShadow, "none");
+  const seal = document.querySelector('[data-threebot-seal="verified"][data-request-kind="approval"]');
+  assert.ok(seal);
+  const card = seal.parentElement;
+  assert.ok(card.querySelector("[data-approval-actions]"));
+  assert.equal(card.closest("a"), null);
+  assert.equal(getComputedStyle(card).maxWidth, "none");
+  assert.equal(getComputedStyle(card).boxShadow, "none");
+  assert.equal(getComputedStyle(seal).backgroundColor, "transparent");
+  const inner = card.querySelector(":scope > .bg-card-inner");
+  if (inner) assert.equal(getComputedStyle(inner).backgroundColor, "transparent");
+  assert.equal(getComputedStyle(button("Idle 0").querySelector("span")).fontVariantNumeric, "tabular-nums");
+});
+
 test("approvals are answered inline from the inbox", async () => {
   await render(WorkPage, {}, rows);
   const cards = [...document.querySelectorAll("li")].filter((li) => li.textContent.includes("Delete the build folder"));

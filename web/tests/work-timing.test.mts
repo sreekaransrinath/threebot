@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -89,6 +89,23 @@ test("each row says plainly whether it is working, waiting, completed, failed or
   ]);
 });
 
+test("every status and its optional age share a right-aligned tabular column", async () => {
+  const style = document.createElement("style");
+  style.textContent = await readFile(join(src, "components/Work.css"), "utf8");
+  document.body.append(style);
+  await render(rows);
+  const badges = document.querySelectorAll("[data-work-row] [data-work-status]");
+  assert.equal(badges.length, 8);
+  for (const badge of badges) {
+    const column = getComputedStyle(badge.parentElement);
+    assert.equal(column.alignItems, "flex-end");
+    assert.equal(column.fontVariantNumeric, "tabular-nums");
+    assert.equal(badge.parentElement.nextElementSibling?.getAttribute("aria-hidden"), "true");
+  }
+  assert.equal(text(item("Busy").querySelector("[data-work-status] + time")), "1h 5m");
+  assert.equal(text(item("Quiet").querySelector("[data-work-status] + time")), "3d ago");
+});
+
 test("a working run shows when it started and how long it has been going", async () => {
   await render(rows);
   const busy = item("Busy");
@@ -155,6 +172,26 @@ test("Idle lists visible Bots with nothing current, with their last activity, be
   await render(rows.slice(0, 3));
   await click(button("Idle 0"));
   assert.match(text(host), /No idle Bots\./);
+});
+
+test("empty filters announce the selected view and let keyboard users return to all work", async () => {
+  useApp.setState({ bots: { lab } });
+  await render(rows.slice(0, 1));
+  for (const [filter, message] of [["Done", "No recent activity"], ["Working", "No work to show."], ["Idle", "No idle Bots."]]) {
+    await click(button(filter + " 0"));
+    assert.equal(button(filter + " 0").getAttribute("aria-pressed"), "true");
+    const status = document.querySelector('[role="status"]');
+    assert.ok(status);
+    assert.ok(text(status).includes(filter));
+    assert.ok(text(status).includes(message));
+    await click(button("All"));
+    assert.equal(document.activeElement, button("All 1"));
+    assert.ok(item("Ask"));
+  }
+  await act(async () => useApp.setState({ bots: {} }));
+  await render([]);
+  assert.match(text(document.querySelector('[role="status"]')), /No work to show/);
+  assert.equal(button("All"), undefined, "no reset when all work is already visible");
 });
 
 test("a run without a recorded start or end shows no invented time", async () => {
