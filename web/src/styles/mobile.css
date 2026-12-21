@@ -157,10 +157,7 @@
 
 /* Touch targets: a 44px hit area without changing the visual size of the control. */
 @media (pointer: coarse) {
-  .composer-controls button[aria-label="Composer actions"],
   .stale-update-banner button { position: relative; }
-  .composer-controls button[aria-label="Composer actions"]::after,
-  .chat-pending-attachment .composer-remove-attachment::after { content: ""; position: absolute; inset: -6px; }
   .stale-update-banner button::after { content: ""; position: absolute; inset: -8px; }
 }
 

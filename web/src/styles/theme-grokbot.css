@@ -387,13 +387,6 @@ html[data-ui-style="grokbot"] .composer-shell:focus-within {
 html[data-ui-style="grokbot"] .composer-controls {
   padding: 5px 6px;
   gap: 4px;
-  align-items: center;
-}
-
-html[data-ui-style="grokbot"] .composer-controls > button,
-html[data-ui-style="grokbot"] .composer-controls button[aria-label="Composer actions"] {
-  width: 30px;
-  height: 30px;
 }
 
 html[data-ui-style="grokbot"] .composer-controls button[aria-label="Composer actions"] {

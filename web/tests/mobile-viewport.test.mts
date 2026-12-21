@@ -19,6 +19,7 @@ const bundle = await buildOnce({
       export { appViewport, trackAppViewport, KEYBOARD_MIN_HEIGHT } from ${JSON.stringify(`${src}lib/appViewport.ts`)};
       export { bottomAnchoredTop, NEAR_LATEST } from ${JSON.stringify(`${src}lib/chatScroll.ts`)};
       export { requestEntryId } from ${JSON.stringify(`${src}lib/runtimeRequests.ts`)};
+      export { composerStacked } from ${JSON.stringify(`${src}lib/composerStack.ts`)};
       export { pushNavigation, replaceNavigation, viewBelow } from ${JSON.stringify(`${src}lib/navigation.ts`)};
       export { appRouteUrl, parseAppRoute } from ${JSON.stringify(`${src}../../shared/deep-link.mts`)};` : undefined,
   }],
@@ -343,4 +344,41 @@ test('mobile overlays, sheets, and popovers respect visible viewport and safe-ar
 
   // Global toast clears the bottom home indicator.
   assert.match(appTsx, /bottom-\[calc\(1\.5rem\+env\(safe-area-inset-bottom,0px\)\)\]/);
+});
+
+test('the composer reserves real touch targets and caps drafts against the visible keyboard viewport', async () => {
+  const css = await readFile(new URL('../src/styles/chat.css', import.meta.url), 'utf8');
+  assert.match(css, /@media \(pointer: coarse\)[^{]*\{\s*\.composer-shell\s*\{\s*--composer-target: 44px/);
+  const targets = css.match(/\.composer-shell :is\(([^{}]+)\)\s*\{([^}]+)\}/);
+  assert.ok(targets);
+  for (const selector of ['.composer-controls > button', '.composer-stop > button', '.composer-pending button']) {
+    assert.ok(targets[1].includes(selector), selector);
+  }
+  assert.match(targets[2], /min-width: var\(--composer-target\)/);
+  assert.match(targets[2], /min-height: var\(--composer-target\)/);
+  // The composer is focused most of the time: a soft hairline, never a heavy outline; buttons keep the ring.
+  assert.doesNotMatch(css, /\.composer-shell:focus-within[^{]*\{[^}]*outline/);
+  assert.match(css, /\.composer-shell button:focus-visible\s*\{[^}]*outline: 2px solid/);
+  assert.match(css, /\.composer-shell \.composer-pending button\.composer-remove-attachment\s*\{[^}]*width: 24px/);
+  assert.match(css, /html\[data-keyboard\] \.composer-shell textarea\s*\{[^}]*max-height: min\(120px, var\(--app-height/);
+});
+
+test('on a phone a wrapped draft takes its own row above the actions, and stays there until cleared', async () => {
+  const { composerStacked } = lib;
+  assert.equal(composerStacked(false, '', 1), false);
+  assert.equal(composerStacked(false, 'one line', 1), false);
+  assert.equal(composerStacked(false, 'wraps at the narrow width', 2), true);
+  assert.equal(composerStacked(false, 'a\nb', 1), true);
+  // Hysteresis: the wider stacked column may unwrap the line, but the layout must not flip back.
+  assert.equal(composerStacked(true, 'wraps at the narrow width', 1), true);
+  assert.equal(composerStacked(true, '', 1), false);
+  const css = await readFile(new URL('../src/styles/chat.css', import.meta.url), 'utf8');
+  const narrow = css.match(/@media \(max-width: 760px\), \(pointer: coarse\) and \(max-width: 1024px\) \{\s*\.composer-controls\[data-stacked([\s\S]*?)\n\}/);
+  assert.ok(narrow, 'stacked layout is limited to the mobile layout');
+  assert.match(narrow[0], /\[data-stacked="true"\] \{ flex-wrap: wrap; \}/);
+  assert.match(narrow[1], /\[data-stacked="true"\] textarea \{ order: -1; flex: 1 0 100%;/);
+  assert.match(narrow[1], /\[data-stacked="true"\] > textarea \+ \* \{ margin-left: auto; \}/);
+  assert.doesNotMatch(css.replace(narrow[0], ''), /data-stacked/);
+  // The remove badge sits inside its chip, not floating above it.
+  assert.match(css, /\.chat-pending-attachment > \.composer-remove-attachment \{ top: 50%; right: calc\(\(var\(--composer-target\) - 24px\) \/ 2\);/);
 });

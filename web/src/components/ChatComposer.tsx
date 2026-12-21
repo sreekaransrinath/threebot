@@ -20,6 +20,7 @@ import { canStartSideChat, parseSideCommand } from "../lib/sideChats";
 import type { Bot } from "../lib/types";
 import { composerFocusBehavior, isClearCommand, listNewline, replaceText } from "../lib/chatBehavior";
 import { useMobileChat } from "../lib/useMobileChat";
+import { useComposerStack } from "../lib/composerStack";
 import { chatDraft } from "../lib/chatDrafts";
 import { botMainThreadKey } from "../lib/botThreads";
 import { citation, parseReply, replyLabel, replyText } from "../lib/reply";
@@ -279,13 +280,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     focusRef.current.onPointerDown(ta.current);
     ta.current.focus({ preventScroll: true });
   }, [replying]);
-  useEffect(() => {
-    const el = ta.current;
-    if (el) {
-      el.style.height = "0px";
-      el.style.height = Math.min(el.scrollHeight, 120) + "px";
-    }
-  }, [text, draft]);
+  const stacked = useComposerStack(ta, text, draft);
 
   const t3Voice = useApp((s) => s.runtimeFeatures.voiceTranscription);
   useEffect(() => {
@@ -565,6 +560,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     setListening(true);
   };
 
+  const placeholder = embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name });
   return (
     <div className="chat-composer shrink-0 px-5 pb-5">
       {!archived && <ComposerFileDrop textarea={ta} onFiles={addFiles} activate={focus.onPointerDown}
@@ -583,7 +579,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
           )}
           <div className="px-3"><WorkFeedback action={specialSend} /></div>
           {threadId && <Outbox threadId={threadId} offline={offline} />}
-          {sending && <p role="status" className="px-3 text-[12px] text-muted">{t("chat.composer.sending")}</p>}
+          {sending && <p role="status" className="px-3 pt-2 text-[12px] text-fg">{t("chat.composer.sending")}</p>}
           {failed.map((message) => (
             <div key={message.id} role="group" aria-label={t("chat.composer.unsentGroupAria")} className="min-w-0 border-b border-line px-3 py-2 text-[12.5px]">
               <p className="text-danger">{t("chat.composer.deliveryNotConfirmed")}</p>
@@ -634,12 +630,12 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
           {fresh && freshOn && <div className="composer-reply composer-fresh" role="status"><span>{t("chat.composer.startFreshNotice", { bot: bot.name })}</span><button type="button" aria-label={t("chat.composer.keepCurrentSession")} title={t("chat.composer.keepCurrentSession")} onClick={() => setFresh(false)}><X size={16} aria-hidden="true" /></button></div>}
           {replyTo && <div className="composer-reply"><span title={replyText(replyTo)}>{replyLabel(replyText(replyTo))}</span><button type="button" aria-label={t("chat.composer.cancelReply")} onClick={() => setReply(null)}><X size={16} aria-hidden="true" /></button></div>}
           {offline && (
-            <div className="composer-offline flex flex-wrap items-center justify-between gap-x-2 px-3 pt-1.5 text-[11.5px] text-muted">
+            <div className="composer-offline flex flex-wrap items-center justify-between gap-x-2 px-3 pt-1.5 text-[12px] text-fg">
               <span>{t("chat.composer.offlineDraftNotice")}</span>
               {canQueue && <button type="button" className="min-h-8 font-medium text-fg underline" onClick={() => draft.submit({ asMessage: true })}>{t("chat.outbox.queue")}</button>}
             </div>
           )}
-          <div className="composer-controls flex items-end gap-1.5 p-1.5" data-expanded={replying}>
+          <div className="composer-controls flex items-end gap-1.5 p-1.5" data-expanded={replying} data-stacked={stacked}>
             <ComposerActions mobile={mobile} onFiles={addFiles} actions={composerActions} resetKey={`${bot.slug}:${threadId ?? ""}`} />
             <textarea
               ref={ta}
@@ -735,10 +731,11 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                   submit();
                 }
               }}
-              placeholder={embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
-              className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
+              placeholder={placeholder}
+              aria-label={placeholder}
+              className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none"
             />
-            {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening || pendingStart} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>
+            {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening || pendingStart} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-pill text-pill-fg hover:bg-pill hover:text-pill-fg" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>
               {transcribing ? <Spinner /> : <Mic size={16} />}
             </IconButton>}
             {threadId && running && <StopAllButton threadId={threadId} working={working} />}
