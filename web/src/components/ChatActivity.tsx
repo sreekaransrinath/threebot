@@ -81,9 +81,9 @@ const ActivityLine = memo(function ActivityLine({ threadId, activity, shape, col
       >
         {activity.phase === "offline" ? <CloudOff size={16} aria-hidden="true" className="chat-activity-icon" />
           : activity.phase === "catching-up" ? <RefreshCw size={16} aria-hidden="true" className="chat-activity-icon" />
-          : <ActivityAvatar threadId={threadId} status={activity.phase === "waiting-user" ? "waiting" : "working"} shape={shape} color={color} picture={picture} petdex={petdex} animation={animation} size={20} />}
-        <span className={clsx("chat-activity-label", moving && "shimmer-text")}>{summary}</span>
-        <ChevronDown size={13} aria-hidden="true" className={clsx("chat-activity-chevron", open && "is-open")} />
+          : <ActivityAvatar threadId={threadId} status={activity.phase === "waiting-user" ? "waiting" : "working"} shape={shape} color={color} picture={picture} petdex={petdex} animation={animation} size={24} className={moving ? "chat-activity-live" : undefined} />}
+        <span className="chat-activity-label">{summary}</span>
+        <ChevronDown size={16} aria-hidden="true" className={clsx("chat-activity-chevron", open && "is-open")} />
       </button>
       {open && <ActivityDetails id={panelId} activity={activity} />}
     </div>

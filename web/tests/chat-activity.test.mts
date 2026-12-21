@@ -28,6 +28,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
 const bundle = await buildOnce({
+  root: fileURLToPath(new URL("..", import.meta.url)),
   configFile: false,
   logLevel: "silent",
   define: { "process.env.NODE_ENV": '"development"' },
@@ -247,4 +248,21 @@ test("ChatActivityLine lets long step details and helper progress expand instead
   const css = await readFile(new URL("../src/components/ChatActivity.css", import.meta.url), "utf8");
   assert.match(css, /\.chat-activity-detail\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/s);
   assert.match(css, /\.chat-activity-detail-toggle\.is-expanded\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/s);
+});
+
+test("live and waiting activity keep a solid label and a visible disclosure control", async () => {
+  const style = document.createElement("style");
+  style.textContent = ".chat-activity { --fg: #1c1c1c; --fg-muted: #888888; }\n" +
+    await readFile(join(src, "styles/base.css"), "utf8") +
+    await readFile(join(src, "components/ChatActivity.css"), "utf8");
+  host.before(style);
+  const run = { id: "run", ordinal: 1, status: "running", startedAt: "2026-12-08T10:00:00Z" };
+  const working = describeActivity({ items: [], run });
+  for (const activity of [working, { ...working, phase: "waiting-user", key: "chat.status.waiting" }]) {
+    await act(async () => root.render(h(ChatActivityLine, { ...look, threadId: null, activity, live: true })));
+    const label = window.getComputedStyle(host.querySelector(".chat-activity-label")!);
+    assert.equal(label.color, window.getComputedStyle(host.querySelector(".chat-activity")!).getPropertyValue("--fg"));
+    assert.ok(parseFloat(label.fontSize) >= 14);
+    assert.ok(Number(host.querySelector(".chat-activity-chevron")!.getAttribute("width")) >= 16);
+  }
 });

@@ -1,5 +1,19 @@
 /* Chat transcript, markdown bubbles, composer hints, bot exchanges, and rooms. */
 
+/* The last 12px dissolve inside the existing 16px message gutter, so the
+   last action and its focus ring stay fully visible at the end of a chat. */
+.chat-scroller {
+  scroll-padding-bottom: 16px;
+  mask-image: linear-gradient(black calc(100% - 12px), transparent);
+}
+
+/* Embedded chats have their own in-flow toolbar. */
+.chat-header + .chat-scroller { scroll-padding-top: 76px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-title > svg { transition: none; }
+}
+
 /* ---------- markdown in bubbles ---------- */
 .md { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .md > * { margin-block: 0; }

@@ -144,24 +144,34 @@ html[data-ui-style="grokbot"] .chat-header {
   height: 52px;
   background: linear-gradient(
     to bottom,
-    var(--bg-chat) 44%,
-    color-mix(in srgb, var(--bg-chat) 84%, transparent) 74%,
+    var(--bg-chat) calc(100% - 10px),
+    color-mix(in srgb, var(--bg-chat) 68%, transparent) calc(100% - 5px),
     transparent
   );
   border-bottom: 0;
 }
 
 html[data-ui-style="grokbot"] .chat-title {
-  height: 34px;
-  min-height: 34px;
+  height: 38px;
+  min-height: 38px;
   padding: 0 12px 0 6px;
   border-radius: 9999px;
   border: 0.5px solid var(--sand-border-secondary, var(--border-strong));
-  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
-  backdrop-filter: blur(var(--sand-blur));
-  -webkit-backdrop-filter: blur(var(--sand-blur));
-  box-shadow: var(--sand-shadow-inline, var(--shadow-pop));
+  background: color-mix(in srgb, var(--bg-elevated) 94%, transparent);
+  backdrop-filter: blur(var(--sand-blur)) saturate(125%);
+  -webkit-backdrop-filter: blur(var(--sand-blur)) saturate(125%);
+  box-shadow:
+    var(--sand-shadow-inline, var(--shadow-pop)),
+    inset 0 1px 0 var(--sand-specular-secondary, transparent);
   transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-ui-style="grokbot"] .chat-title { transition: none; }
+}
+
+html[data-ui-style="grokbot"] .chat-title .chat-status {
+  color: color-mix(in srgb, var(--fg) 80%, var(--bg-elevated));
 }
 
 html[data-ui-style="grokbot"] .chat-title:hover {
@@ -192,6 +202,18 @@ html[data-ui-style="grokbot"] .chat-header .computer-return:hover {
 }
 
 /* ---------- Transcript & specular borderless bubbles ---------- */
+/* End the scrollport below the title, including for hit testing. Only the
+   soft edge of the scrim overlaps it. Leave 4px beyond the fade for focus. */
+html[data-ui-style="grokbot"] .chat-header + .chat-scroller {
+  margin-top: 46px;
+  scroll-padding-top: 24px;
+  mask-image: linear-gradient(transparent, black 18px, black calc(100% - 12px), transparent);
+}
+
+html[data-ui-style="grokbot"] .chat-header + .chat-scroller .chat-messages {
+  padding-top: 22px;
+}
+
 html[data-ui-style="grokbot"] .chat-messages {
   max-width: 780px;
 }
@@ -836,12 +858,10 @@ html[data-ui-style="grokbot"][data-palette="grokbot"] .update-button[data-update
     height: 68px;
     padding: 10px 14px;
     justify-content: space-between;
-    background: linear-gradient(
-      to bottom,
-      var(--bg-chat) 48%,
-      color-mix(in srgb, var(--bg-chat) 82%, transparent) 78%,
-      transparent
-    );
+  }
+
+  html[data-ui-style="grokbot"] .chat-header + .chat-scroller {
+    margin-top: 60px;
   }
 
   html[data-ui-style="grokbot"] .chat-header .chat-back,
@@ -858,8 +878,8 @@ html[data-ui-style="grokbot"][data-palette="grokbot"] .update-button[data-update
   }
 
   html[data-ui-style="grokbot"] .chat-header .chat-title {
-    height: 40px;
-    min-height: 40px;
+    height: 44px;
+    min-height: 44px;
     padding: 0 14px 0 8px;
     margin-inline: auto;
   }
