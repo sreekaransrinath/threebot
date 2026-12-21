@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
@@ -116,6 +116,30 @@ test("an unanswered install sees the stats card once a Bot has answered, and nev
     assert.match(view.stats()!.textContent ?? "", /Only Threebot version, OS, and token counts per model/);
     assert.equal(view.star(), null, "one quiet card at a time");
   } finally { await view.unmount(); }
+});
+
+test("the sidebar stats question keeps all four targets usable on desktop and phone", async () => {
+  const view = await mount(answered);
+  const style = document.createElement("style");
+  const width = window.innerWidth;
+  try {
+    style.textContent = await readFile(new URL("../src/threebot.css", import.meta.url), "utf8");
+    const buttons = [...view.stats()!.querySelectorAll("button")];
+    assert.deepEqual(buttons.map(b => b.getAttribute("aria-label") || b.textContent), ["No thanks", "Share", "Preview payload", "Details"]);
+    for (const [viewport, minimum] of [[1440, 32], [390, 44]]) {
+      window.happyDOM.setViewport({ width: viewport });
+      // Reattach so happy-dom evaluates media queries at the new width.
+      document.head.append(style);
+      for (const button of buttons) {
+        const css = window.getComputedStyle(button);
+        assert.deepEqual([css.minWidth, css.minHeight], [`${minimum}px`, `${minimum}px`], `target at ${viewport}px: ${button.getAttribute("aria-label") || button.textContent}`);
+      }
+    }
+  } finally {
+    window.happyDOM.setViewport({ width });
+    style.remove();
+    await view.unmount();
+  }
 });
 
 test("inline Preview payload toggle shows sanitized JSON directly in the sidebar card", async () => {

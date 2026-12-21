@@ -75,7 +75,7 @@
 }
 /* The root already reserves the bottom safe area. */
 .mobile-home-toolbar { padding-top: 8px; padding-bottom: 14px; }
-.mobile-home .section-empty { padding: 2px 20px 20px; font-size: 16px; }
+.mobile-home .section-empty { margin: 0 16px; padding: 9px 12px; border-radius: 12px; background: var(--bg-card); color: var(--fg-muted); font-size: 14px; line-height: 20px; }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .chat-header { height: 76px; justify-content: flex-start; gap: 9px; padding: 10px 16px; }
