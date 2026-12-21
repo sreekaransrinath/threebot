@@ -190,7 +190,6 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
   useLayoutEffect(() => {
     const box = ref.current;
     if (!box) return;
-    // Measure the layout box before the pop-in transform.
     const place = () => setPlacement({
       // A flyout that doesn't fit on the right opens on its parent menu's left instead.
       left: Math.max(8, flipX !== undefined && x + box.offsetWidth + 8 > window.innerWidth ? flipX - box.offsetWidth : Math.min(x, window.innerWidth - box.offsetWidth - 8)),
@@ -215,8 +214,8 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
     setFlyout(items ? { items, x: rect.right, y: rect.top - 5, flipX: rect.left } : null);
   };
   return <>
-    <div ref={ref} role="menu" onKeyDown={navigate} className="app-menu pop-in fixed z-[60] w-max min-w-[210px] rounded-xl border border-line bg-elevated p-1 shadow-[var(--shadow-pop)]" style={placement}>
-      {submenu && <button role="menuitem" onClick={() => setSubmenu(null)} className="app-menu-item flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted hover:bg-hover"><span className="grid w-4 place-items-center opacity-80"><ChevronLeft size={14} /></span>{submenu.label}</button>}
+    <div ref={ref} role="menu" onKeyDown={navigate} className="app-menu fixed z-[60] w-max min-w-[210px] rounded-xl p-1" style={placement}>
+      {submenu && <button role="menuitem" onClick={() => setSubmenu(null)} className="app-menu-item flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px]"><span className="grid w-4 place-items-center opacity-80"><ChevronLeft size={14} /></span>{submenu.label}</button>}
       {shown.map((it, i) =>
         it === "divider" ? (
           <div key={i} className="my-1 h-px bg-line" />
@@ -236,7 +235,7 @@ export function Menu({ items, onClose, x, y, flipX }: { items: MenuItem[]; onClo
               onClose();
               it.onSelect?.();
             }}
-            className={clsx("app-menu-item flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] hover:bg-hover disabled:opacity-40", it.danger && "text-danger")}
+            className={clsx("app-menu-item flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] disabled:opacity-40", it.danger && "text-danger")}
           >
             <span className="grid w-4 place-items-center opacity-80">{it.icon}</span>
             <span className={clsx("min-w-0 truncate", it.detail ? "shrink-0" : "flex-1")}>{it.label}</span>
