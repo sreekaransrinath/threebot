@@ -6,7 +6,7 @@ import { Avatar } from "./Avatar";
 import { Pill, Spinner } from "./ui";
 import { answerQuestion, answerSecret, assetUrl, dismissQuestion, openDialog, respondRequest, saveSettings, toast, useApp } from "../store";
 import type { Entry } from "../lib/transcript";
-import { approvalDecision, approvalOptions, canSubmitSecret, customQuestionAnswer, questionAnswers, requestQuestions, requestStatus, secretInputs, secretLink, secretStatus, secretValuesToSubmit, type ApprovalDecision, type SecretInput, type QuestionAnswers } from "../lib/runtimeRequests";
+import { approvalDecision, approvalOptions, canSubmitSecret, customQuestionAnswer, questionAnswers, requestQuestions, requestStatus, secretInputs, secretLink, secretStatus, secretValuesToSubmit, type ApprovalDecision, type SecretInput, type Question, type QuestionAnswers } from "../lib/runtimeRequests";
 import { finishQuestionDraft, questionDraft } from "../lib/questionDrafts";
 import { canFollowUpExpired, expiredQuestionMessage } from "../lib/questionFollowUp";
 import { messageCommand, useWorkCommand } from "../lib/runtimeApi";
@@ -147,7 +147,7 @@ function ApprovalRequestCard({ entry, threadId }: ApprovalProps) {
     toast(payload.policy === "allow" ? t("cards.approval.savedAlwaysRule") : t("cards.approval.savedNeverRule"));
   };
   const body = (
-    <div className="rounded-[13px] bg-card-inner px-3.5 py-3">
+    <div className="wrap-anywhere">
       <div className="text-[14px]">{item.title || kindLabel[item.requestKind] || t("cards.approval.fallbackTitle")}</div>
       {item.reason && <div className="mt-1 text-[13px] text-muted">{item.reason}</div>}
       {item.prompt && <pre className="mt-2.5 max-h-48 overflow-auto rounded-lg bg-active px-3 py-2 font-mono text-[12px] whitespace-pre-wrap" style={item.requestKind === "command" && item.nativeItemRef?.driver === "antigravity" ? { overflowWrap: "anywhere" } : undefined}>{item.prompt}</pre>}
@@ -165,13 +165,13 @@ function ApprovalRequestCard({ entry, threadId }: ApprovalProps) {
     );
   }
   return (
-    <CardShell>
-      <RequestSeal kind="approval" status={statusLabel} className="mb-1" />
-      <CardHeader icon={<ShieldAlert size={14} />} title={t("cards.approval.header")} />
+    <CardShell className="request-card">
+      <RequestSeal kind="approval" status={statusLabel} className="is-waiting" />
+      <h3 className="request-title"><ShieldAlert size={15} aria-hidden="true" />{t("cards.approval.header")}</h3>
       {body}
-      <div className="flex flex-wrap items-start gap-2 px-1.5 pt-2 pb-1" data-approval-actions="">
-        {options.map((option, index) => <div key={option.decision} className={clsx("min-w-0", option.decision === "decline" && "ml-auto")}>
-          <Pill onClick={() => act(option.decision)} disabled={response.disabled} variant={index === 0 ? "primary" : option.decision === "decline" || option.decision === "cancel" ? "ghost" : "soft"}>
+      <div className="mt-3 flex flex-wrap items-start gap-2" data-approval-actions="">
+        {options.map((option, index) => <div key={option.decision} className="min-w-0">
+          <Pill onClick={() => act(option.decision)} disabled={response.disabled} variant={index === 0 && option.decision !== "decline" && option.decision !== "cancel" ? "primary" : "soft"}>
             {option.label}
           </Pill>
           {option.warning && <div className="mt-1 max-w-48 text-[12px] text-muted">{option.warning}</div>}
@@ -202,6 +202,11 @@ export function QuestionCard({ readOnly, ...props }: QuestionProps & { readOnly?
     : <QuestionRequestCard key={key} {...props} />;
 }
 
+function fitsQuestionRow(question: Question) {
+  return question.options.length <= 3 && question.options.every(option =>
+    option.label.length <= 24 && !(question.multiSelect && option.description));
+}
+
 function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
   const t = useT();
   const { item } = entry;
@@ -224,7 +229,7 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
   const last = activeStep === questions.length - 1;
   const selection = answers[q.id];
   const picked = Array.isArray(selection) ? selection : typeof selection === "string" ? [selection] : [];
-  const row = q.options.length <= 3 && q.options.every((option) => option.label.length <= 24);
+  const row = fitsQuestionRow(q);
   const notes = q.options.map((option) => option.description).filter(Boolean).join(" · ");
   // After a failed send only Retry stays: useWorkCommand would resend the first answer.
   const locked = followUp.disabled || followUp.state === "error";
@@ -250,11 +255,11 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
     else setStep(activeStep + 1);
   };
   return (
-    <section className="question-card question-card-expired fade-up" aria-label={t("cards.question.expiredLabel")} data-question-status="expired">
+    <section className="request-card question-card question-card-expired fade-up" aria-label={t("cards.question.expiredLabel")} data-question-status="expired">
+      <RequestSeal kind="question" status={t("cards.status.expired")} />
       <div className="question-card-header">
         <h3 className="question-card-title">{q.question}</h3>
       </div>
-      <p className="question-terminal-status">{t("cards.status.expired")}</p>
       <p id={noteId} className="question-expired-note">{t("cards.question.expiredNote")}</p>
       {q.multiSelect && <p className="question-hint">{t("cards.question.multiSelectHint")}</p>}
       <div className="question-options" data-layout={row ? "row" : "stack"} data-checklist={q.multiSelect || undefined}>
@@ -262,7 +267,7 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
           const value = option.value ?? option.label;
           const chosen = picked.includes(value);
           return <button type="button" key={value} disabled={locked} aria-pressed={chosen} aria-describedby={noteId} onClick={() => choose(value)} className="question-option">
-            <span className="question-option-badge">{q.multiSelect ? chosen && <Check size={14} strokeWidth={3} aria-hidden="true" /> : String.fromCharCode(65 + index)}</span>
+            <span aria-hidden="true" className="question-option-badge">{q.multiSelect ? chosen && <Check size={14} strokeWidth={3} aria-hidden="true" /> : String.fromCharCode(65 + index)}</span>
             <span className="question-option-copy"><span className="question-option-label">{option.label}</span>{!row && option.description && <span className="question-option-description">{option.description}</span>}</span>
           </button>;
         })}
@@ -359,19 +364,18 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
   const multiple = questions.length > 1;
   const showFooter = (multiple && (pending || resolved)) || (pending && q.multiSelect === true);
   const last = activeStep === questions.length - 1;
-  const row = q.options.length <= 3 && q.options.every((option) => option.label.length <= 24);
+  const row = fitsQuestionRow(q);
   const notes = q.options.map((option) => option.description).filter(Boolean).join(" · ");
   const picked = checklist && Array.isArray(selection) ? selection.map((value) => q.options.find((option) => (option.value ?? option.label) === value)?.label ?? value) : [];
 
   const card = (
-    <section className={clsx("question-card fade-up", resolved && "question-card-answered")} aria-label={resolved ? t("cards.question.answeredLabel") : t("cards.question.label")} data-question-status={status}>
-      {pending && <RequestSeal kind="question" status={statusLabel} className="mb-2" />}
+    <section className={clsx("question-card fade-up", resolved ? "question-card-answered" : "request-card")} aria-label={resolved ? t("cards.question.answeredLabel") : t("cards.question.label")} data-question-status={status}>
+      {!resolved && <RequestSeal kind="question" status={statusLabel} className={pending ? "is-waiting" : undefined} />}
       <div className="question-card-header">
         <h3 className="question-card-title">{q.question}</h3>
         {pending && request?.responseCapability?.type === "message" && <button type="button" disabled={response.disabled} onClick={() => response.send(() => dismissQuestion(threadId, request.id), true)} className="question-dismiss" aria-label={t("common.dismiss")}><X size={18} /></button>}
       </div>
       {resolved && <span className="sr-only">{t("cards.status.answered")}</span>}
-      {!pending && !resolved && <p className="question-terminal-status">{statusLabel}</p>}
       {pending && q.multiSelect && <p className="question-hint">{t("cards.question.multiSelectHint")}</p>}
       {takeOver && <div className="pb-2"><Pill onClick={() => openDialog({ kind: "computer", slug: bot.slug })} className="w-full"><Monitor size={14} /> {t("cards.question.takeOver")}</Pill></div>}
       {resolved && <div className="question-answer-summary"><span>{t("cards.question.yourAnswer")}</span><p>{values.map(value => q.options.find(option => (option.value ?? option.label) === value)?.label ?? value).join(", ")}</p></div>}
@@ -381,7 +385,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
           const value = option.value ?? option.label;
           if (resolved && !chosen(value)) return null;
           return <button type="button" key={value} disabled={response.disabled} aria-pressed={chosen(value)} onClick={() => choose(value)} className="question-option">
-            <span className="question-option-badge">{checklist ? chosen(value) && <Check size={14} strokeWidth={3} aria-hidden="true" /> : String.fromCharCode(65 + index)}</span>
+            <span aria-hidden="true" className="question-option-badge">{checklist ? chosen(value) && <Check size={14} strokeWidth={3} aria-hidden="true" /> : String.fromCharCode(65 + index)}</span>
             <span className="question-option-copy"><span className="question-option-label">{option.label}</span>{!row && option.description && !resolved && <span className="question-option-description">{option.description}</span>}</span>
           </button>;
         })}
@@ -484,13 +488,13 @@ function SecretRequestCard({ entry, threadId }: SecretProps) {
   const field = (input: SecretInput) => {
     const visible = !input.secret || shown.has(input.key);
     return (
-      <div key={input.key} className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="secret-field flex min-w-0 items-center gap-2">
         {input.secret && <Lock size={14} className="shrink-0 text-muted" />}
         <input ref={attachPrivateInput(input.key)} type={visible ? "text" : "password"} autoComplete="off" spellCheck={false} disabled={response.disabled}
           onChange={(e) => { const has = multiple ? e.target.value.trim().length > 0 : e.target.value.length > 0; setFilled((set) => toggle(set, input.key, has)); }}
-          placeholder={input.placeholder} aria-label={fieldLabel(input)} className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-faint" />
-        {input.secret && <button type="button" disabled={response.disabled} onClick={() => setShown((set) => toggle(set, input.key, !visible))} aria-label={visible ? t("cards.secret.hideField", { label: input.label }) : t("cards.secret.showField", { label: input.label })} className="-m-1.5 shrink-0 p-1.5 text-muted hover:text-fg disabled:opacity-40">
-          {visible ? <EyeOff size={14} /> : <Eye size={14} />}
+          placeholder={input.placeholder} aria-label={fieldLabel(input)} className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-muted" />
+        {input.secret && <button type="button" disabled={response.disabled} onClick={() => setShown((set) => toggle(set, input.key, !visible))} aria-label={visible ? t("cards.secret.hideField", { label: input.label }) : t("cards.secret.showField", { label: input.label })} className="secret-visibility grid shrink-0 place-items-center rounded-full text-fg hover:bg-hover disabled:opacity-50">
+          {visible ? <EyeOff size={16} /> : <Eye size={16} />}
         </button>}
       </div>
     );
@@ -500,23 +504,23 @@ function SecretRequestCard({ entry, threadId }: SecretProps) {
     const summary = status === "saved" ? t("cards.secret.savedSummary", { label: item.label || t("cards.secret.fallbackTitle") }) : undefined;
     return (
       <RequestReceipt kind="secret" receipt={receipt} summary={summary} statusLabel={statusLabel}>
-        <div className="rounded-[13px] bg-card-inner px-3 py-2.5">
+        <div className="wrap-anywhere">
           {item.reason && <div className="mb-2 text-[13px] text-muted">{item.reason}</div>}
           <div className="flex items-center gap-2 text-[13px] text-muted">
             {status === "saved" ? <><Check size={14} /> {t("cards.secret.savedPrivate")}</> : t("cards.secret.notShared")}
           </div>
         </div>
-        <div className="px-2.5 pt-1.5 pb-0.5 text-[11.5px] text-faint">
+        <div className="mt-2 text-[12px] text-muted">
           {t("cards.secret.storedNote")}
         </div>
       </RequestReceipt>
     );
   }
   return (
-    <CardShell>
-      <RequestSeal kind="secret" status={statusLabel} className="mb-1" />
-      <CardHeader icon={<KeyRound size={14} />} title={item.label || t("cards.secret.fallbackTitle")} />
-      <div className="rounded-[13px] bg-card-inner px-3 py-2.5">
+    <CardShell className="request-card">
+      <RequestSeal kind="secret" status={statusLabel} className="is-waiting" />
+      <h3 className="request-title"><KeyRound size={15} aria-hidden="true" />{item.label || t("cards.secret.fallbackTitle")}</h3>
+      <div className="wrap-anywhere">
         {item.reason && <div className="mb-2 text-[13px] text-muted">{item.reason}</div>}
         {link && (
           <div className="mb-2.5 flex min-w-0 flex-col items-start gap-1">
@@ -524,22 +528,24 @@ function SecretRequestCard({ entry, threadId }: SecretProps) {
               <span className="truncate">{t("cards.secret.openHost", { host: link.host })}</span><ExternalLink size={13} className="shrink-0" />
             </a>
             {/* A link found in the reason is already shown there. */}
-            {typeof item.url === "string" && <div className="font-mono text-[11.5px] break-all text-faint">{link.href}</div>}
+            {typeof item.url === "string" && <div className="font-mono text-[12px] break-all text-muted">{link.href}</div>}
           </div>
         )}
-        <form onSubmit={(e) => { e.preventDefault(); submit(); }} className={multiple ? "flex flex-col gap-2" : "flex items-center gap-2"}>
+        <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="flex flex-col gap-2">
           {multiple ? inputs.map((input) => (
             <div key={input.key} className="flex min-w-0 flex-col gap-1">
               <span aria-hidden="true" className="text-[12.5px] text-muted">{fieldLabel(input)}</span>
-              <div className="flex min-w-0 items-center gap-2 rounded-[10px] bg-card px-2.5 py-1.5">{field(input)}</div>
+              {field(input)}
             </div>
           )) : field(inputs[0])}
-          <Pill type="submit" className={multiple ? "self-end" : undefined} disabled={!canSave || response.disabled}>{t("cards.secret.saveSecurely")}</Pill>
+          <div className="mt-1 flex flex-wrap gap-2">
+            <Pill type="submit" disabled={!canSave || response.disabled}>{t("cards.secret.saveSecurely")}</Pill>
+            <Pill type="button" variant="soft" disabled={response.disabled} onClick={() => save(null)}>{t("cards.secret.decline")}</Pill>
+          </div>
         </form>
       </div>
-      <div className="px-2.5 pt-1.5 pb-0.5 text-[11.5px] text-faint">
+      <div className="mt-2 text-[12px] text-muted">
         {t("cards.secret.storedNote")}
-        <button disabled={response.disabled} onClick={() => save(null)} className="ml-2 underline hover:text-fg disabled:opacity-40">{t("cards.secret.decline")}</button>
       </div>
       <ResponseFeedback pending={pending} state={response.state} />
     </CardShell>

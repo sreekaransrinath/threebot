@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, test, type TestContext } from "node:test";
 import { MessageChannel } from "node:worker_threads";
+import { contrastRatio, parseHexColor } from "../src/lib/color.ts";
 import { Window } from "happy-dom";
 import { buildOnce, domWindow, entryChunk } from "./support.mts";
 import type { Question } from "../src/lib/runtimeRequests.ts";
@@ -980,4 +981,130 @@ test('a routine quiet pass reads as passed and stays muted', async () => {
   assert.match(host.textContent ?? '', /Passed quietly/u);
   assert.match(host.textContent ?? '', /Nothing to report\./u);
   assert.equal(host.querySelector('[role="group"]').getAttribute('aria-label'), 'Alpha, routine Tidy memory: Passed quietly');
+});
+
+async function loadCardStyles(t: TestContext) {
+  const html = document.documentElement;
+  const styles = document.createElement("style");
+  t.after(() => {
+    styles.remove();
+    html.removeAttribute("data-palette");
+    html.removeAttribute("data-ui-style");
+    html.classList.remove("dark");
+  });
+  const sheets = ["styles/tokens", "styles/cards", "threebot", "styles/theme-grokbot", "components/RequestCards"];
+  styles.textContent = (await Promise.all(sheets.map(name => readFile(join(src, name + ".css"), "utf8")))).join("\n");
+  document.head.append(styles);
+  return html;
+}
+
+test("primary and secondary keycaps have a visible gap and AA contrast in every core palette", async t => {
+  const html = await loadCardStyles(t);
+  await render("question");
+  for (const palette of ["grokbot", "midnight", "amoled", "graphite", "t3"]) {
+    html.dataset.palette = palette;
+    html.dataset.uiStyle = palette === "grokbot" ? "grokbot" : "default";
+    for (const dark of [false, true]) {
+      html.classList.toggle("dark", dark);
+      for (const label of ["First", "Second"]) {
+        const option = button(label);
+        const badge = getComputedStyle(option.querySelector(".question-option-badge"));
+        const context = `${palette} ${dark ? "dark" : "light"} ${label}`;
+        if (label === "First") {
+          const primary = getComputedStyle(option);
+          assert.equal(badge.color, primary.backgroundColor, context);
+          assert.equal(badge.backgroundColor, primary.color, context);
+        }
+        assert.notEqual(badge.display, "none", context);
+        assert.ok(parseFloat(getComputedStyle(option).gap) >= 6, context);
+        const ink = parseHexColor(badge.color);
+        const surface = parseHexColor(badge.backgroundColor);
+        assert.ok(ink && surface && surface[3] === 1 && contrastRatio(ink, surface) >= 4.5,
+          `${context}: ${badge.color} on ${badge.backgroundColor}`);
+      }
+    }
+  }
+});
+
+test("multi-select option subtitles stay inside their buttons, including expired follow-ups", async t => {
+  await loadCardStyles(t);
+  const value = fixtures.question();
+  value.item.questions = [{ ...question, multiSelect: true }, { ...question, id: "next" }];
+  for (const status of ["pending", "expired"] as const) {
+    value.request.status = status;
+    await render("question", value);
+    assert.equal(button("First").querySelector(".question-option-description")?.textContent, "First example");
+    assert.equal(button("Second").querySelector(".question-option-description")?.textContent, "Second example");
+    const next = button("Next");
+    assert.equal(next.disabled, true);
+    const disabled = getComputedStyle(next).backgroundColor;
+    await click(button("Second"));
+    assert.equal(next.disabled, false);
+    assert.notEqual(getComputedStyle(next).backgroundColor, disabled);
+    assert.equal(getComputedStyle(document.querySelector(".question-progress-dot[data-active=true]")).opacity, "1");
+  }
+});
+
+test("one verified request header shows the current status, including expanded receipts", async t => {
+  await loadCardStyles(t);
+  function checkHeader(status: string) {
+    const seals = document.querySelectorAll('[data-threebot-seal="verified"]');
+    assert.equal(seals.length, 1);
+    assert.equal(seals[0].lastElementChild.textContent, status);
+    assert.equal(getComputedStyle(seals[0]).borderBottomStyle, "solid");
+    assert.notEqual(getComputedStyle(seals[0]).borderTopStyle, "solid");
+  }
+  for (const kind of ["approval", "question", "secret"]) {
+    await render(kind);
+    checkHeader("Waiting for you");
+  }
+  const secret = fixtures.secret();
+  secret.item.secretStatus = "declined";
+  await render("secret", secret);
+  await click(button("Show"));
+  checkHeader("Declined");
+  assert.equal(document.querySelector("input"), null);
+
+  const choice = fixtures.question();
+  choice.request = request({ status: "resolved", answers: { choice: "first-id" } });
+  await render("question", choice);
+  await click(button("Show"));
+  checkHeader("Answered");
+  assert.equal(getComputedStyle(document.querySelector(".question-card")).borderTopWidth, "0px");
+  choice.request = request({ status: "expired" });
+  await render("question", choice);
+  checkHeader("Expired");
+});
+
+for (const coarse of [false, true]) test(`request controls meet ${coarse ? "touch" : "desktop"} target sizes`, async t => {
+  if (coarse) {
+    Object.defineProperty(window.navigator, "maxTouchPoints", { configurable: true, value: 1 });
+    t.after(() => { Reflect.deleteProperty(window.navigator, "maxTouchPoints"); });
+  }
+  await loadCardStyles(t);
+  const minimum = coarse ? 44 : 32;
+  function checkTarget(control: Element) {
+    const style = getComputedStyle(control);
+    assert.ok(parseFloat(style.minHeight) >= minimum, control.outerHTML);
+    assert.ok(parseFloat(style.minWidth) >= minimum, control.outerHTML);
+    return style.minHeight;
+  }
+  await render("approval");
+  const heights = ["Allow once", "Deny", "Rules"].map(label => checkTarget(button(label)));
+  assert.equal(new Set(heights).size, 1);
+  assert.equal(button("Deny").dataset.pill, "soft");
+  await render("secret");
+  checkTarget(button("Decline"));
+  const eye = document.querySelector("button[aria-label^='Show']");
+  checkTarget(eye);
+  await click(eye);
+  checkTarget(document.querySelector("button[aria-label^='Hide']"));
+  const save = button("Save securely");
+  checkTarget(save);
+  const disabled = getComputedStyle(save).backgroundColor;
+  await input(document.querySelector("input"), "example");
+  assert.equal(save.disabled, false);
+  assert.notEqual(getComputedStyle(save).backgroundColor, disabled);
+  await render("question");
+  checkTarget(button("First"));
 });
