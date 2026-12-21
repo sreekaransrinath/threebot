@@ -185,6 +185,25 @@ test('a workspace link alone in its paragraph becomes a file card; links in sent
   assert.equal(opened, 'library/report.pdf');
 });
 
+test('a missing file snapshot disables Open and identifies the file and state to screen readers', async () => {
+  const openFile = mock.fn();
+  fetchResponse = () => new Response(null, { status: 410 });
+  const observer = globalThis.IntersectionObserver;
+  Reflect.deleteProperty(globalThis, 'IntersectionObserver'); // Treat the card as in view.
+  try {
+    await mount(h(WorkspaceFileContext, { value: { ...workspace, itemId: 'gone-file', openFile } },
+      h(MessageContent, { text: '[sample.csv](library/sample.csv)' })));
+  } finally { globalThis.IntersectionObserver = observer; }
+  const card = document.querySelector('button');
+  assert.ok(card?.disabled);
+  assert.equal(card.getAttribute('aria-label'), 'sample.csv, Unavailable');
+  assert.match(card.textContent, /Unavailable/);
+  assert.ok(card.parentElement.classList.contains('border-dashed'));
+  await click(card);
+  assert.equal(openFile.mock.callCount(), 0);
+  assert.equal(calls.length, 0, 'no fallback to a live copy');
+});
+
 test('actual signed viewer reports HTTP failure, retries with a fresh URL, and previews the real resource', async () => {
   let attempts = 0;
   fetchResponse = () => ++attempts === 1 ? new Response('Missing', { status: 404 }) : new Response('<html>Report</html>', { status: 200 });

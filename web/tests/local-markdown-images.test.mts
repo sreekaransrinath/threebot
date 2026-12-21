@@ -239,6 +239,18 @@ test("an image inside the workspace keeps its message snapshot; one outside it s
   assert.equal(viewer().querySelector("img").getAttribute("src"), "/api/file-snapshots/s1", "the viewer shows the snapshot the message linked");
 });
 
+test("an expired image snapshot identifies the missing picture without offering Open or Retry", async () => {
+  snapshotResponse = () => new Response(null, { status: 410 });
+  await render(message("![Weekly chart](charts/weekly.png)", { itemId: "gone" }));
+  const status = host.querySelector('[role="status"]');
+  assert.match(status.textContent, /weekly\.png/);
+  assert.match(status.textContent, /Saved image unavailable/);
+  assert.ok(status.querySelector('svg[aria-hidden="true"]'));
+  assert.match(status.textContent, /Weekly chart/);
+  assert.ok(!host.querySelector("button, img"));
+  assert.deepEqual(signings(), [], "never substitute the live image");
+});
+
 test("a workspace image without a message scope still signs workspace-file, as before", async () => {
   await render(message(`![Weekly](file://${rootPath}/charts/weekly.png)`));
   assert.deepEqual(signings(), [{ _tag: "workspace-file", threadId: "main", path: "charts/weekly.png" }]);

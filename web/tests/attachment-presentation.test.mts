@@ -62,6 +62,20 @@ test("CSV tile shows the full file name, compact size and a signed table preview
   assert.equal(document.querySelector('[role="dialog"] a').getAttribute("href"), "/t3/assets/current-1");
 });
 
+test("attachment downloads have independent, touch-sized targets without requiring hover", async () => {
+  await render([{ id: "file", name: "notes.txt" }, { id: "image", name: "chart.png", type: "image" }]);
+  for (const name of ["notes.txt", "chart.png"]) {
+    const download = button("Download " + name);
+    assert.ok(download.classList.contains("size-9"), "36px desktop target");
+    assert.ok(download.classList.contains("pointer-coarse:size-11"), "44px touch target");
+    assert.ok(download.classList.contains("hover:inset-ring"));
+    assert.ok(download.classList.contains("focus-visible:outline-2"));
+    assert.ok(download.classList.contains("focus-visible:outline-fg"));
+    assert.ok(!download.closest(".opacity-0, .pointer-events-none"));
+    assert.ok(download.parentElement === button("Open " + name).parentElement);
+  }
+});
+
 test("the card glyph follows the file type: PDF, spreadsheet, document, slides and everything else", async () => {
   for (const [name, accent] of [["doc.pdf", "pdf"], ["table.xlsx", "sheet"], ["memo.docx", "doc"], ["deck.pptx", "slides"], ["archive.bin", "other"]]) {
     await render([{ id: "typed", name }]);

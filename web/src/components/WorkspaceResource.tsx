@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, ImageOff } from "lucide-react";
 import { isPermanentAssetError, workspaceAssetUrl } from "../lib/workspaceAssets";
 import { assetKey, assetSource, dropAsset, isAssetSource } from "../lib/assetCopies";
 import { workspaceFileSnapshot, type WorkspaceSnapshotResult } from "../lib/fileSnapshots";
@@ -66,7 +66,16 @@ export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?:
     if (!remote) return <span>{alt ?? "Image unavailable"}</span>;
     return <InlineImage buttonRef={ref} src={remote} alt={alt} onOpen={open} viewer={viewer} />;
   }
-  if (error === "unavailable") return <span role="status">This image's saved snapshot is no longer available.</span>;
+  if (error === "unavailable") return (
+    <span role="status" className="inline-flex w-[280px] max-w-full items-center gap-3 rounded-xl border border-dashed border-fg/30 bg-fg/[0.025] px-3 py-2 align-top text-[13px] leading-[18px] text-muted">
+      <ImageOff size={22} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
+      <span className="min-w-0">
+        <span className="block truncate font-medium text-fg/85" title={name}>{name}</span>
+        <span>Saved image unavailable</span>
+        {alt && alt !== name && <span className="sr-only">: {alt}</span>}
+      </span>
+    </span>
+  );
   if (error === "missing") return <span role="status" title={hostPath ?? undefined}>{alt ? `Image unavailable: ${alt}` : `Image unavailable: ${name ?? "file not found"}`}</span>;
   if (error) return <span role="status">Couldn't load image. <button className="underline" onClick={() => setAttempt((value) => value + 1)}>Retry</button></span>;
   if (!url) return <span role="status">Loading image…</span>;
