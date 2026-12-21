@@ -1,4 +1,5 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { CircleAlert, Info, X } from "lucide-react";
 import { Avatar } from "./components/Avatar";
 import { Chat } from "./components/Chat";
 import { ComputerDock } from "./components/ComputerDock";
@@ -26,7 +27,7 @@ import "./home-avatar.css";
 import { DEFAULT_PALETTE } from "./lib/themes";
 import { resolveThemePreferences, watchThemePreferences } from "./lib/themeEngine";
 import { globalShortcutsActive } from "./lib/shortcuts";
-import { readStoredLocale, useLocale } from "./i18n";
+import { readStoredLocale, useLocale, useT } from "./i18n";
 import { whatsNewOnLaunch, writeLastSeenVersion } from "./lib/whatsNew";
 import { optionalView } from "./components/optionalView";
 import { completedReplies, hasOwnRoutine, recordValueSignals } from "./lib/valueSignals";
@@ -194,7 +195,17 @@ export default function App() {
     boot();
   }, []);
   if (auth === "unknown" || auth === "loading") return <div className="grid h-full place-items-center bg-app"><div role="status" className="flex items-center gap-2 text-[14px] text-muted"><Spinner size={16} />Loading Bot…</div></div>;
-  if (auth === "error") return <div className="grid h-full place-items-center bg-app"><div className="flex w-full max-w-[340px] flex-col items-center px-5 text-center"><h1 className="text-[22px] font-medium">Couldn't load Bot</h1><p role="alert" className="mt-2 text-[13.5px] text-muted">Check your connection and try again.</p><Pill className="mt-5 h-10 w-full text-[14px]" onClick={() => { void boot(); }}>Try again</Pill><a href={`${location.pathname}${location.search}`} className="mt-3 text-[13.5px] text-muted underline">Reload page</a></div></div>;
+  if (auth === "error") return (
+    <div className="grid h-full place-items-center bg-app">
+      <div className="notice w-[calc(100%-32px)] max-w-[340px] flex-col text-center">
+        <CircleAlert className="notice-icon mt-3" aria-hidden="true" />
+        <h1 className="text-[22px] font-medium leading-7">Couldn't load Bot</h1>
+        <p role="alert" className="mt-2 text-[13.5px]">Check your connection and try again.</p>
+        <Pill className="mt-5 h-10 w-full text-[14px]" onClick={() => { void boot(); }}>Try again</Pill>
+        <a href={`${location.pathname}${location.search}`} className="mt-1 text-[13.5px] underline">Reload page</a>
+      </div>
+    </div>
+  );
   if (auth === "access") return <AccessLogin />;
   if (auth === "password") return <Login />;
   return (
@@ -216,9 +227,10 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
     if (!this.state.error) return this.props.children;
     return (
       <div className="grid flex-1 place-items-center bg-chat p-8 text-center">
-        <div>
-          <div className="text-[15px] font-medium">Something went wrong</div>
-          <div className="mt-2 max-w-[420px] font-mono text-[12px] text-muted">{this.state.error.message}</div>
+        <div className="notice min-w-0 flex-col">
+          <CircleAlert className="notice-icon" aria-hidden="true" />
+          <div role="alert" className="text-[15px] font-medium">Couldn’t display this view</div>
+          <div className="mt-2 max-w-[420px] font-mono text-[12px]">{this.state.error.message}</div>
           <Pill className="mt-4" onClick={() => this.setState({ error: null })}>Try again</Pill>
         </div>
       </div>
@@ -476,6 +488,7 @@ function useNarrow() {
 }
 
 function Dialogs() {
+  const t = useT();
   // A hosted app's link from chat opens its sheet only while Executor is on; off, it shows nothing.
   const executorOn = useExecutorOn();
   const dialog = useApp((s) => s.dialog);
@@ -509,7 +522,28 @@ function Dialogs() {
       </Suspense>
       <WhatsNewHost />
       <ValueSignalsRecorder />
-      {toastMsg && <div className="pop-in fixed bottom-[calc(1.5rem+env(safe-area-inset-bottom,0px))] left-1/2 z-[70] w-max max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-2xl bg-pill px-4 py-2 text-[13px] text-pill-fg shadow-[var(--shadow-pop)]" role="status">{toastMsg}{toastLink && <> <a href={toastLink.href} target="_blank" rel="noopener noreferrer" onClick={toastLink.open && ((e) => { e.preventDefault(); toastLink.open!(); useApp.setState({ toast: null, toastLink: null }); })} className="font-medium underline underline-offset-2">{toastLink.label}</a></>}</div>}
+      <div role="status" aria-atomic="true">
+        {toastMsg && (
+          <div data-tone="info" className="notice notice-floating bottom-[calc(1.5rem+env(safe-area-inset-bottom,0px))] z-[70]">
+            <Info className="notice-icon" size={17} aria-hidden="true" />
+            <span className="min-w-0 flex-1">{toastMsg}</span>
+            {toastLink && (
+              <a href={toastLink.href} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2"
+                onClick={toastLink.open && ((e) => {
+                  e.preventDefault();
+                  toastLink.open!();
+                  useApp.setState({ toast: null, toastLink: null });
+                })}>
+                {toastLink.label}
+              </a>
+            )}
+            <button type="button" aria-label={t("common.dismiss")} className="rounded-full hover:bg-hover"
+              onClick={() => useApp.setState({ toast: null, toastLink: null })}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
     </>
   );
 }

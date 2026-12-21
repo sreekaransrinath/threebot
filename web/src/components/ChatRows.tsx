@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { Clock, ExternalLink, FileText, KeyRound, Monitor, Pencil, Send, Sparkles, Square } from "lucide-react";
+import { CircleAlert, Clock, ExternalLink, FileText, KeyRound, Monitor, Pencil, Send, Sparkles, Square } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { SubagentRow } from "./ThreadFamily";
 import { sameTaskBot } from "../lib/threadFamily";
@@ -158,9 +158,13 @@ export function ToolImage({ entry, threadId, botName }: { entry: Extract<Entry, 
 }
 
 export function ErrorLine({ message, detail, link }: { message: string; detail?: string; link?: { href: string; label: string } }) {
-  return <div className="fade-up my-1 max-w-[560px] rounded-2xl border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-[13px] text-danger [overflow-wrap:anywhere]">
-    {message}
-    {detail && <div className="mt-1 text-[12.5px] text-muted">{detail}</div>}
+  const t = useT();
+  return <div className="notice my-1 max-w-[560px]" role="group" aria-label={t("chat.status.failed")}>
+    <CircleAlert size={17} aria-hidden="true" className="notice-icon mt-0.5 self-start" />
+    <div className="min-w-0 flex-1">
+      <p className="font-medium">{message}</p>
+      {detail && <p className="mt-1 text-[12.5px]">{detail}</p>}
+    </div>
     {link && <a href={link.href} target="_blank" rel="noopener noreferrer" className="mt-1.5 inline-flex items-center gap-1 text-[12.5px] font-medium text-fg underline">{link.label}<ExternalLink size={12} /></a>}
   </div>;
 }
@@ -197,7 +201,7 @@ export function RetryableCard({
     </div>
   );
   const failed = (
-    <div role="status" className="my-1.5 flex w-full max-w-[560px] flex-wrap items-center justify-between gap-2 rounded-[18px] border border-line bg-card px-3.5 py-2.5 text-[13px] text-muted">
+    <div role="status" className="notice my-1.5 w-full max-w-[560px] justify-between">
       <span>{navigator.onLine === false ? t("chat.needsConnection") : "Couldn't load this card. Try again or reload."}</span>
       <button
         type="button"

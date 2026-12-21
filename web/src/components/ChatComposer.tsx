@@ -581,14 +581,14 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
           {threadId && <Outbox threadId={threadId} offline={offline} />}
           {sending && <p role="status" className="px-3 pt-2 text-[12px] text-fg">{t("chat.composer.sending")}</p>}
           {failed.map((message) => (
-            <div key={message.id} role="group" aria-label={t("chat.composer.unsentGroupAria")} className="min-w-0 border-b border-line px-3 py-2 text-[12.5px]">
-              <p className="text-danger">{t("chat.composer.deliveryNotConfirmed")}</p>
-              <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words">{parseReply(message.text).text}</p>
+            <div key={message.id} role="group" aria-label={t("chat.composer.unsentGroupAria")} className="notice m-1 min-w-0">
+              <p role="alert" className="flex w-full items-center gap-2 font-medium"><TriangleAlert className="notice-icon" size={16} aria-hidden="true" />{t("chat.composer.deliveryNotConfirmed")}</p>
+              <p className="w-full max-h-24 overflow-y-auto whitespace-pre-wrap break-words">{parseReply(message.text).text}</p>
               {message.attachments.map((attachment) => <p key={attachment.id} className="truncate">{attachment.name}</p>)}
-              <div className="flex flex-wrap gap-3 pt-1">
-                <button disabled={sending} onClick={() => draft.retry(message.id)} aria-label={t("chat.composer.retryMessageAria")} className="hover:underline disabled:opacity-50">{t("common.retry")}</button>
+              <div className="flex w-full flex-wrap gap-3 pt-1">
+                <button disabled={sending} onClick={() => draft.retry(message.id)} aria-label={t("chat.composer.retryMessageAria")} className="rounded-full bg-pill px-4 text-pill-fg hover:opacity-90 disabled:opacity-50">{t("common.retry")}</button>
                 <button disabled={sending || !!text || atts.length > 0} onClick={() => draft.restore(message.id)} aria-label={t("chat.composer.editMessageAria")} className="hover:underline disabled:opacity-50">{(text || atts.length > 0) ? t("chat.composer.editClearDraftFirst") : t("common.edit")}</button>
-                <button onClick={() => draft.discard(message.id)} aria-label={t("chat.composer.discardMessageAria")} className="text-muted hover:underline">{t("common.discard")}</button>
+                <button onClick={() => draft.discard(message.id)} aria-label={t("chat.composer.discardMessageAria")} className="hover:underline">{t("common.discard")}</button>
               </div>
             </div>
           ))}

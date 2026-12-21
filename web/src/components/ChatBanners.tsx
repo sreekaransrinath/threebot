@@ -81,8 +81,8 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
   return <>
     {!offline && <Suspense fallback={null}><ModelFailoverNotice bot={bot} threadId={threadId} /></Suspense>}
     {offline && peerNode && (
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
-        <span className="text-muted">This Threebot host isn't answering, but <strong className="text-fg">{peerNode.label}</strong> is online.</span>
+      <div className="notice mb-3 justify-between" data-tone="attention" role="status">
+        <span>This Threebot host isn't answering, but <strong className="text-fg">{peerNode.label}</strong> is online.</span>
         <a href={switchToNodeUrl(peerNode.url)} className="rounded-full bg-pill px-3 py-1 text-[12.5px] font-medium text-pill-fg">Switch to {peerNode.label}</a>
       </div>
     )}
