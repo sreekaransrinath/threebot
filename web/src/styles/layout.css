@@ -78,6 +78,29 @@
 }
 
 /* ---------- Settings ---------- */
+:is(.settings-modal, .vault-sheet, .new-bot-sheet) {
+  --control-edge: color-mix(in srgb, var(--fg) 24%, transparent);
+  --control-focus: color-mix(in srgb, var(--fg) 60%, var(--accent));
+  --control-muted: color-mix(in srgb, var(--fg) 64%, transparent);
+}
+:is(.settings-modal, .vault-sheet, .new-bot-sheet) :is(input, textarea)::placeholder {
+  color: var(--control-muted);
+  opacity: 1;
+}
+.settings-modal .settings-nav, .settings-modal .settings-content { overscroll-behavior: contain; }
+.settings-modal .settings-nav button, .settings-home-row { overflow-wrap: anywhere; }
+.settings-modal .settings-nav button[aria-current="page"] { color: var(--fg); font-weight: 600; }
+.settings-nav button:hover > span { color: var(--fg); }
+.settings-nav button[aria-current="page"] svg { color: var(--control-focus); stroke-width: 2.4; }
+.settings-nav button:focus-visible, .settings-home button:focus-visible,
+.settings-modal :is(.model-trigger, .switch, [data-pill], .settings-select, .settings-input):focus-visible,
+.settings-search:focus-within {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
+}
+.settings-home-row:focus-visible, .settings-home button[aria-expanded]:focus-visible { outline-offset: -3px; }
+.settings-modal .settings-content .settings-group-title { font-size: 14px; line-height: 20px; text-align: start; }
+.settings-modal .settings-group:last-child { margin-bottom: 0; }
 .settings-home-row { min-height: 52px; padding: 15px 18px; }
 .settings-home-row:has(small), .settings-home-row:has(.block.text-muted) { min-height: 72px; }
 .settings-home .settings-row { min-height: 88px; padding: 16px 18px; flex-wrap: nowrap; }
@@ -88,15 +111,19 @@
   background-color: color-mix(in srgb, var(--fg) 5%, transparent);
   border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
 }
-.settings-modal .settings-row { column-gap: 16px; row-gap: 8px; padding-inline: 20px; border-bottom: 0; }
+.settings-modal .settings-row { column-gap: 16px; row-gap: 10px; padding: 12px 16px; border-bottom: 0; }
+.settings-modal .settings-row + .settings-row { border-top: 1px solid var(--border); }
 .settings-modal .settings-row > * { min-width: 0; max-width: 100%; }
 .settings-modal .settings-row > :first-child { overflow-wrap: anywhere; }
 :where(.settings-modal) .settings-row > div:first-child > div:first-child { font-size: 14.5px; }
 :where(.settings-modal) .settings-row > div:first-child > div:nth-child(2) { font-size: 13px; }
 .settings-modal .settings-row > .model-trigger { width: auto; }
+.settings-modal .settings-row .settings-select { min-width: min(104px, 100%); }
+.settings-modal .settings-row :is(.settings-select, input.settings-input, [data-pill], .model-trigger) { min-height: 34px; }
+.settings-modal .settings-content :is(.settings-select, .settings-input),
+.settings-modal :is(.settings-nav, .settings-home) .settings-search:not(:focus-within) { border-color: var(--control-edge); }
 .settings-modal .settings-row .model-trigger {
-  min-height: 34px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-edge);
   border-radius: 12px;
   padding-inline: 12px;
 }
@@ -119,9 +146,12 @@ input.settings-input { height: 34px; }
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .settings-search input[type="search"]::-webkit-search-cancel-button { appearance: none; }
-.settings-search:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+.settings-search:focus-within { border-color: var(--control-focus); }
+:is(.settings-modal, .vault-sheet) :is(.settings-input, .settings-select, [data-pill]):disabled {
+  opacity: 1;
+  color: var(--control-muted);
+  background-color: var(--bg-active);
+  cursor: default;
 }
 :where(.settings-modal, .vault-sheet) [data-pill] {
   height: 34px;
@@ -138,11 +168,36 @@ input.settings-input { height: 34px; }
 :where(.settings-modal, .vault-edit-sheet) .switch { height: 24px; width: 40px; transition-duration: 150ms; }
 :where(.settings-modal, .vault-edit-sheet) .switch[aria-checked="true"] { background-color: var(--pill); }
 :where(.settings-modal, .vault-edit-sheet) .switch[aria-checked="true"] > span { background-color: var(--pill-fg); }
-:where(.settings-modal, .vault-edit-sheet) .switch > span { width: 18px; height: 18px; background-color: white; }
+:where(.settings-modal, .vault-edit-sheet) .switch > span { width: 18px; height: 18px; }
+/* Keep the off-switch track >= 3:1 (WCAG 1.4.11) while decorative input borders stay subtle. */
+:is(.settings-modal, .vault-edit-sheet) .switch[aria-checked="false"] {
+  background-color: color-mix(in srgb, var(--fg) 42%, var(--bg-card));
+}
+:is(.settings-modal, .vault-edit-sheet) .switch[aria-checked="false"] > span { background-color: var(--bg-elevated); }
 .settings-modal .settings-content { container-type: inline-size; }
 @container (max-width: 560px) {
-  .settings-modal .settings-content .settings-row { flex-flow: column nowrap; align-items: flex-start; }
-  .settings-modal .settings-content .settings-row > :nth-child(n) { flex-basis: auto; }
+  /* A narrow pane can still be inside the desktop skin. Keep standalone toggles beside their labels. */
+  .settings-modal .settings-row:has(> .switch:last-child) { flex-wrap: nowrap; }
+  .settings-modal .settings-content .settings-card .settings-row:not(:has(> .switch:last-child)) {
+    flex-flow: column nowrap;
+    align-items: flex-start;
+  }
+  .settings-modal .settings-content .settings-card .settings-row > :first-child { flex-basis: auto; }
+  .settings-modal .settings-row > :is(.settings-input, .settings-select-wrap, .model-trigger),
+  .settings-modal .settings-row > .settings-select-wrap select { width: 100%; }
+}
+@media (pointer: coarse) {
+  .settings-modal .settings-search, .settings-modal .settings-row :is(.settings-select, input.settings-input, [data-pill], .model-trigger) { min-height: 44px; }
+  .settings-modal .settings-search input, .settings-modal .settings-row :is(.settings-select, .settings-input) { font-size: 16px; }
+}
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .settings-modal .settings-content:has(.vault-pane) { scroll-padding-bottom: calc(64px + max(36px, env(safe-area-inset-bottom))); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-modal .settings-nav button, .settings-modal button[aria-expanded] > svg,
+  :is(.settings-modal, .vault-edit-sheet) .switch, :is(.settings-modal, .vault-edit-sheet) .switch > span {
+    transition: none;
+  }
 }
 .permissions-boundary { font-size: 12px; line-height: 18px; color: var(--fg-muted); margin-bottom: 18px; }
 

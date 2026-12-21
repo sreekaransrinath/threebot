@@ -5,28 +5,67 @@
 /* ===== Sheets, apps, settings and Library ===== */
 
 .new-bot-preview { padding-top: 36px; }
-.new-bot-name { height: 58px; font-size: 21px; font-weight: 500; background: var(--bg-card); border: 0; margin-top: 24px; }
+/* Keep the measured Android name-field height. */
+.new-bot-name { height: 57.143px; font-size: 21px; font-weight: 500; background: var(--bg-card); border: 0; margin-top: 24px; }
 .new-bot-sheet .dialog-body { flex: 1; }
+:is(.new-bot-sheet, .vault-sheet) .dialog-body { min-width: 0; scroll-padding-block: 8px; }
+:is(.new-bot-sheet, .vault-sheet) :is(input, textarea, select, button):focus-visible,
+.vault-pane button:focus-visible, .vault-toolbar > label:focus-within {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
+}
+.new-bot-sheet .avatar-colors button[aria-pressed="true"]:focus-visible { outline-offset: 6px; }
+.new-bot-sheet .dialog-body > .overflow-hidden button:focus-visible,
+.vault-pane :is(.vault-tabs, .vault-items) button:focus-visible { outline-offset: -3px; }
+.new-bot-sheet .new-bot-preview .new-bot-name,
+.new-bot-sheet .new-bot-more-panel :is(input, select, textarea) { border: 1px solid var(--control-edge); }
+.new-bot-sheet .new-bot-role { border-radius: 8px; }
+.new-bot-sheet .new-bot-more-toggle > span:first-of-type { flex-shrink: 1; white-space: normal; overflow-wrap: anywhere; }
+.new-bot-sheet .new-bot-more-toggle > span:last-child { color: var(--control-muted); }
 .new-bot-sheet .dialog-footer > .new-bot-from-project { width: auto; height: 36px; font-size: 12.5px; }
-.new-bot-sheet .dialog-footer > .new-bot-from-project:disabled { background: transparent; color: var(--fg-muted); }
+.new-bot-sheet .dialog-footer > .new-bot-from-project:disabled { background: transparent; }
 .new-bot-sheet .avatar-picker { padding-top: 22px; }
-.new-bot-sheet .avatar-shapes { grid-template-columns: repeat(5, 52px); gap: 9px; max-width: 320px; }
-.new-bot-sheet .avatar-shapes button { width: 52px; height: 49px; }
-.new-bot-sheet .avatar-colors { display: grid; grid-template-columns: repeat(6, 28px); column-gap: 27px; row-gap: 14px; margin-top: 22px; }
-.new-bot-sheet .avatar-colors button { width: 28px; height: 28px; }
+@media (width > 760px) and (not (pointer: coarse)), (width > 1024px) {
+  .new-bot-sheet .avatar-shapes { grid-template-columns: repeat(5, 52px); gap: 9px; max-width: 320px; }
+  .new-bot-sheet .avatar-shapes button { width: 52px; height: 49px; }
+  .new-bot-sheet .avatar-colors { display: grid; grid-template-columns: repeat(6, 28px); column-gap: 27px; row-gap: 14px; margin-top: 22px; }
+  .new-bot-sheet .avatar-colors button { width: 28px; height: 28px; }
+}
 .new-bot-sheet .dialog-footer { border: 0; padding: 24px 18px max(24px, env(safe-area-inset-bottom)); }
 .new-bot-sheet .dialog-footer > button { width: 100%; height: 48px; font-size: 16px; }
-.new-bot-sheet .dialog-footer > button:disabled { opacity: 1; background: #969696; color: #424242; }
+.new-bot-sheet .dialog-footer > button:disabled {
+  opacity: 1;
+  background: var(--bg-active);
+  color: color-mix(in srgb, var(--fg) 78%, transparent);
+}
 
 .vault-pane { position: relative; min-height: 100%; padding-bottom: 76px; }
-.vault-tabs { gap: 2px; }
+.vault-tabs { flex-wrap: wrap; gap: 2px; }
+.vault-tabs button[aria-pressed="true"] { font-weight: 600; }
+.vault-pane .vault-toolbar > label { border-color: var(--control-edge); }
+.vault-sheet .vault-field { min-width: 0; overflow-wrap: anywhere; }
+.vault-sheet .vault-field > span:first-child { color: var(--control-muted); font-weight: 500; }
+.vault-sheet .dialog-footer > button { max-width: 100%; height: auto; min-height: 34px; overflow-wrap: anywhere; }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .vault-pane { padding-bottom: calc(60px + max(36px, env(safe-area-inset-bottom))); }
+  .vault-tabs button { min-height: 44px; padding-inline: 8px; }
+  .vault-edit-sheet form .vault-field:has(:is(input, textarea):focus-visible) {
+    outline: 2px solid var(--control-focus);
+    outline-offset: -2px;
+  }
+  .vault-edit-sheet form .vault-field .settings-input:focus-visible { outline: none; box-shadow: none; }
+  .vault-edit-sheet form .vault-field input.settings-input:has(+ button) { padding-right: 36px; }
+  html:not([data-keyboard]) .bot-modal-backdrop .new-bot-sheet .dialog-footer {
+    padding-bottom: max(36px, env(safe-area-inset-bottom));
+  }
+}
 .vault-items > button { min-height: 72px; padding: 14px 20px; }
 .vault-items > button > span:nth-child(2) > span:first-child { font-size: 16px; }
 .vault-payments-boundary { padding: 24px 18px; background: var(--bg-card); border-radius: 18px; }
 .vault-payments-boundary h3 { font-size: 17px; }
 .vault-payments-boundary p { font-size: 14px; color: var(--fg-muted); margin-top: 10px; line-height: 21px; }
 
-.dark [data-bot-modal] { --bg-card: var(--bg-elevated); }
+.dark [data-bot-modal] { --bg-card: var(--bg-elevated); color: var(--fg); }
 
 /* ---------- CSV & Office file preview cards ---------- */
 .csv-preview { overflow: auto; }
@@ -59,10 +98,6 @@
 .vault-contact-caption { color: var(--fg-muted); font-size: 13px; padding-inline: 16px; }
 .vault-address-title { color: var(--fg-muted); font-size: 13px; padding: 18px 16px 8px; }
 
-/* Android audit acceptance measurements. Native content origin is excluded. */
-.dark [data-bot-modal] { --fg: #fff; color: #fff; }
-.new-bot-name { height: 57.143px; }
-.new-bot-sheet .dialog-footer > button:disabled { background: #8f8f8f; }
 .vault-hints-helper { color: var(--fg-muted); font-size: 13px; padding-inline: 18px; }
 
 .vault-repeated-fields { overflow: hidden; border-radius: 18px; background: var(--bg-card); }
@@ -70,12 +105,16 @@
 .vault-repeated-row > label { margin: 0; padding: 12px 18px; }
 .vault-repeated-actions { display: flex; justify-content: flex-end; gap: 24px; padding: 0 18px 14px; font-size: 14px; color: var(--fg-muted); }
 .vault-add-field { display: block; padding: 14px 18px; color: var(--accent); text-align: left; font-size: 16px; }
-.vault-add-field:disabled { opacity: .5; }
+.vault-add-field:disabled { color: var(--control-muted); cursor: default; }
 
 /* Preserve one set of contact values with the evidenced desktop/mobile order. */
 @media (width > 760px) and (not (pointer: coarse)), (width > 1024px) {
   .vault-contact-sheet { width: 560px; }
-  .vault-edit-sheet .dialog-body { padding: 16px; }
+  .vault-edit-sheet .dialog-body { padding: 8px 16px 16px; }
+  .vault-edit-sheet form .vault-field .settings-input { border-color: var(--control-edge); }
+  .vault-edit-sheet .vault-repeated-fields { overflow: visible; }
+  .vault-edit-sheet .vault-field { display: block; }
+  .vault-pane .vault-new-item > button { height: 36px; }
   .vault-edit-sheet .bot-modal-header { border: 0; }
   .vault-edit-sheet .dialog-footer { border: 0; }
   .vault-edit-sheet form > fieldset { display: grid; gap: 18px 20px; }

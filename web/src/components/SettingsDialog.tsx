@@ -10,14 +10,14 @@ import { MachinesPane } from "./MachinesPane";
 import { UpdatesPane } from "./RemoteAccess";
 import { useUpdateNotice } from "./updates";
 import { RemoteAccessPane } from "./RemoteAccessPane";
-import { Group } from "./SettingsParts";
+import { Group, SettingsLoading } from "./SettingsParts";
 import { SkillsView } from "./SkillsView";
 import { UsagePanel } from "./UsagePanel";
 import { useUsageLowestRemaining } from "./useUsagePeak";
 import { lowestUsageDetailTitle, percentLeftText } from "../lib/usageLabels";
 import { VaultPane } from "./Vault";
 import { ProviderUsageLimits } from "./ProviderUsageLimits";
-import { Modal, Spinner } from "./ui";
+import { Modal } from "./ui";
 import { GeneralPane } from "./settings/GeneralPane";
 import { BotsPane, ModelRows } from "./settings/ModelsBotsPane";
 import { PermissionsPane } from "./settings/PermissionsPane";
@@ -150,7 +150,7 @@ export function SettingsDialog() {
             {pending && <div role="status" className="shrink-0 px-4 py-2 text-[13px] text-muted">{t("common.saving")}</div>}
             {error && <div role="alert" className="shrink-0 px-4 py-2 text-[13px] text-danger">{t("settings.saveErrorInline", { error })}</div>}
             <div ref={content} key={pane} className="settings-content scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 outline-none sm:px-8 sm:py-6">
-              {!settings ? <div role="status" className="grid h-32 place-items-center"><Spinner /></div> : <fieldset disabled={pending} className="min-w-0">
+              {!settings ? <SettingsLoading /> : <fieldset disabled={pending} className="min-w-0">
                 {pane === "overview" && <SettingsHome s={settings} onPane={navigatePane} expanded={expanded} onExpand={setExpanded} query={navQuery} onQuery={setNavQuery} filtered={filteredNavPanes} />}
                 {pane === "account" && <AccountPane s={settings} />}
                 {pane === "general" && <GeneralPane s={settings} />}
@@ -187,10 +187,12 @@ function SettingsSearchInput({
   onSubmitFirst?: () => void;
 }) {
   const t = useT();
+  const search = useRef<HTMLInputElement>(null);
   return (
     <div className="settings-search flex h-9 items-center gap-2 rounded-[10px] border border-line bg-card/70 px-2.5 text-[13.5px] text-muted focus-within:border-line-strong focus-within:text-fg">
-      <Search size={14} className="shrink-0 opacity-70" aria-hidden="true" />
+      <Search size={14} className="shrink-0" aria-hidden="true" />
       <input
+        ref={search}
         type="search"
         aria-label={t("settings.search.label")}
         value={value}
@@ -211,10 +213,10 @@ function SettingsSearchInput({
         <button
           type="button"
           aria-label={t("common.clearSearch")}
-          onClick={() => onChange("")}
-          className="settings-search-clear grid size-4 shrink-0 place-items-center rounded-full text-faint hover:bg-hover hover:text-fg"
+          onClick={() => { onChange(""); search.current?.focus(); }}
+          className="settings-search-clear -me-1 grid size-6 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
         >
-          <X size={11} />
+          <X size={14} aria-hidden="true" />
         </button>
       )}
     </div>
@@ -228,7 +230,7 @@ function PaneList({ expanded, onExpand, filtered, render, mobile }: PaneListStat
 }) {
   const t = useT();
   if (filtered) return filtered.length ? filtered.map(render)
-    : <p role="status" className="px-3 py-4 text-[13px] text-muted">{t("settings.search.noMatch")}</p>;
+    : <p role="status" className="px-2 py-6 text-center text-[13px] text-muted">{t("settings.search.noMatch")}</p>;
   return PANE_GROUPS.map(({ label, panes }, index) => {
     const open = !label || index === expanded;
     return (
