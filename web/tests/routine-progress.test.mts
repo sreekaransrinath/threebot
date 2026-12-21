@@ -44,7 +44,7 @@ const render=async(task: typeof original & { threadMode?: string } = original,b=
 const button=(text)=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()===text);
 const click=async(el)=>{assert.ok(el,`expected a ${el?.textContent} button`);await act(async()=>el.click());};
 const progressFetches=()=>fetches.filter(f=>f.url.endsWith('/progress'));
-const heading=()=>document.querySelector('h3');
+const heading=()=>[...document.querySelectorAll('h3')].find(el=>el.textContent === 'Progress note');
 const confirmGroup=()=>[...document.querySelectorAll('[role="group"]')].find(el=>el.getAttribute('aria-labelledby')&&el.querySelector('p[id]')?.textContent.startsWith('Clear this progress note?'));
 
 test('a routine with no note and no fresh session keeps the section out of the details',async()=>{

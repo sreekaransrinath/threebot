@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MessageChannel } from "node:worker_threads";
 import { Window } from "happy-dom";
-import { buildOnce, domWindow, entryChunk } from "./support.mts";
+import { buildOnce, domWindow, entryChunk, readBundledCss } from "./support.mts";
 
 const channels: MessageChannel[] = [];
 globalThis.MessageChannel = class extends MessageChannel {
@@ -447,4 +447,21 @@ test("BotMachineSection still calls failover when only linked machines are onlin
   await click(buttonByText(host, "Continue here"));
   assert.equal(failoverRequests.length, 1, "failover is attempted so the server error can surface as a toast");
   assert.deepEqual(failoverRequests[0].body, {});
+});
+
+test("the destination picker and Move share a 44px control shape", async () => {
+  useApp.setState({ machines: MACHINES.map(machine => ({ ...machine, status: "online" })) });
+  await act(async () => root.render(h(BotMachineSection, { bot: BOT })));
+  const picker = host.querySelector<HTMLSelectElement>('select[aria-label="Destination machine"]');
+  const move = buttonByText(host, "Move");
+  assert.ok(picker && move);
+  const style = document.createElement("style");
+  style.textContent = await readBundledCss(new URL("../src/styles/layout.css", import.meta.url));
+  host.append(style);
+  for (const control of [picker, move]) {
+    const css = getComputedStyle(control);
+    assert.equal(css.height, "44px");
+    assert.equal(css.borderRadius, "12px");
+    assert.equal(css.borderTopWidth, "1px");
+  }
 });
