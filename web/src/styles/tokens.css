@@ -6,6 +6,7 @@
   --bg-chat: #fdfcff;
   --bg-details: #ffffff;
   --bg-elevated: #ffffff;
+  --bg-popover: var(--bg-elevated);
   --bg-hover: #1b18300f;
   --bg-active: #1b183014;
   --bg-card: #1b18300a;
