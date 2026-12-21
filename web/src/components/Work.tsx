@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowLeft, ChevronRight, FolderKanban, Map as MapIcon } from "lucide-react";
+import { ArrowLeft, ChevronRight, FolderKanban, Inbox, Map as MapIcon } from "lucide-react";
 import { botReferenceKey, openBotMap, openProjects, select, selectThread, useApp, useProjectsOn } from "../store";
 import { isSettled } from "../store/botsSlice";
 import { readThreadGroupsSetting, remoteShellStreaming } from "../store/threadsSlice";
@@ -16,14 +16,16 @@ import { PendingThreadCards } from "./RunControls";
 import { ThreadGroupHeading, ThreadPlaceDetail } from "./ThreadGroupHeading";
 import { followBoard, isOpenTask, timeAgo, useBoard } from "../lib/projects";
 import { useFormat, useT, type Formatters, type MessageKey, type TranslateFn } from "../i18n";
+import "./Work.css";
 
 const groups = [
   { id: "needs", labelKey: "nav.needsYou" },
   { id: "working", labelKey: "common.working" },
   { id: "done", labelKey: "common.done" },
 ] as const satisfies ReadonlyArray<{ id: "needs" | "working" | "done"; labelKey: MessageKey }>;
-type Filter = "all" | (typeof groups)[number]["id"] | "idle";
-const filters: { id: Filter; labelKey: MessageKey }[] = [{ id: "all", labelKey: "common.all" }, ...groups, { id: "idle", labelKey: "common.idle" }];
+const allWork = { id: "all", labelKey: "common.all" } as const;
+const filters = [allWork, ...groups, { id: "idle", labelKey: "common.idle" }] as const;
+type Filter = (typeof filters)[number]["id"];
 const step = (key: string) => key === "j" || key === "ArrowDown" ? 1 : key === "k" || key === "ArrowUp" ? -1 : 0;
 
 const STATUS_KEY: Record<WorkStatus, MessageKey> = {
@@ -34,16 +36,16 @@ const STATUS_KEY: Record<WorkStatus, MessageKey> = {
   Stopped: "common.stopped",
   Idle: "common.idle",
 };
-const STATUS_TONE: Record<WorkStatus, string> = {
-  "Needs you": "text-attention",
-  Failed: "text-danger",
-  Working: "text-accent",
-  Completed: "text-success",
-  Stopped: "text-muted",
-  Idle: "text-muted",
-};
-
 const DRAFT_KEY = { draft: "draft.review", failed: "draft.failed", sending: "draft.sending" } as const satisfies Record<PendingDraft["state"], MessageKey>;
+
+function emptyMessage(filter: Filter, t: TranslateFn) {
+  switch (filter) {
+    case "idle": return t("work.idle.empty");
+    case "needs": return t("nav.needsYouSummary", { count: 0 });
+    case "done": return t("work.idle.noActivity");
+    default: return t("nav.workEmpty");
+  }
+}
 
 function duration(minutes: number, t: TranslateFn) {
   if (minutes === 0) return t("work.elapsed.underMinute");
@@ -69,13 +71,15 @@ const fullTime = (at: string, format: Formatters, zone = false) => zone
 /** Whether the local clock's offset from UTC changed between two instants (a daylight saving switch). */
 const offsetChanged = (a: string, b: string) => new Date(a).getTimezoneOffset() !== new Date(b).getTimezoneOffset();
 
-/** The status word with its colour, and a dot that pulses while the run is going. */
-function StatusBadge({ status }: { status: WorkStatus }) {
+function StatusColumn({ status, children }: { status: WorkStatus; children: ReactNode }) {
   const t = useT();
-  return <span data-work-status={status} className={clsx("inline-flex items-center gap-1.5 whitespace-nowrap", STATUS_TONE[status])}>
-    <span aria-hidden="true" className={clsx("size-1.5 shrink-0 rounded-full bg-current", status === "Working" && "motion-safe:animate-pulse")} />
-    {t(STATUS_KEY[status])}
-  </span>;
+  return <>
+    <span className="work-status">
+      <span data-work-status={status}>{t(STATUS_KEY[status])}</span>
+      {children}
+    </span>
+    <ChevronRight size={15} aria-hidden="true" className="shrink-0" />
+  </>;
 }
 
 /**
@@ -112,10 +116,10 @@ function RunAge({ row, now }: { row: WorkRow; now: number }) {
     const minutes = runMinutes(row.startedAt, now);
     if (minutes === null) return null;
     const label = duration(minutes, t);
-    return <time dateTime={isoDuration(minutes)} title={t("work.timing.runningFor", { duration: label })} className="tabular-nums text-muted">{label}</time>;
+    return <time dateTime={isoDuration(minutes)} title={t("work.timing.runningFor", { duration: label })} className="tabular-nums">{label}</time>;
   }
   if (row.group !== "done" && row.status !== "Failed") return null;
-  return <time dateTime={row.at} title={fullTime(row.at, format)} className="tabular-nums text-muted">{timeAgo(row.at, now, t, format)}</time>;
+  return <time dateTime={row.at} title={fullTime(row.at, format)} className="tabular-nums">{timeAgo(row.at, now, t, format)}</time>;
 }
 
 /** The muted line under a row's title: its Bot, where it runs, and its timing. Wraps on narrow screens. */
@@ -153,7 +157,7 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
   const threadLink = `/api/thread-link?environmentId=${encodeURIComponent(target.environmentId ?? "")}&threadId=${encodeURIComponent(target.threadId)}`;
   const href = row.inApp ? `?${route}` : threadLink;
   return <li className="min-w-0 border-b border-line last:border-b-0">
-    <a href={href} target={row.inApp ? undefined : "_blank"} rel={row.inApp ? undefined : "noreferrer"} data-work-row className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={(event) => {
+    <a href={href} target={row.inApp ? undefined : "_blank"} rel={row.inApp ? undefined : "noreferrer"} data-work-row className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2.5 hover:bg-hover focus-visible:bg-hover" onClick={(event) => {
       if (row.inApp && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
         event.preventDefault();
         selectThread(bot, draft ? bot.mainThreadId! : id);
@@ -164,15 +168,13 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
         <span className="block break-words text-[14px] leading-5">{draft ? t("work.draftTo", { to: title }) : title}</span>
         <RowDetail name={bot.name} place={place} timing={draft ? t(DRAFT_KEY[draft.state]) : runTiming(row, now, t, format)} />
       </span>
-      <span className="flex shrink-0 flex-col items-end text-[12px]">
-        <StatusBadge status={status} />
+      <StatusColumn status={status}>
         <RunAge row={row} now={now} />
-      </span>
-      <ChevronRight size={15} aria-hidden="true" className="shrink-0 text-muted" />
+      </StatusColumn>
     </a>
     {row.group === "needs" && row.request && !draft && (row.request.kind === "inline"
-      ? <PendingThreadCards bot={bot} threadId={id} requestId={row.request.id} />
-      : <a className="mx-3 mb-2 inline-flex min-h-10 items-center text-[13px] text-accent underline" target="_blank" rel="noreferrer"
+      ? <div className="work-request"><PendingThreadCards bot={bot} threadId={id} requestId={row.request.id} /></div>
+      : <a className="mx-3 mb-2 inline-flex min-h-11 items-center text-[13px] text-fg underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-pill" target="_blank" rel="noreferrer"
           href={`${threadLink}&handoff=t3`}>{t("nav.workRespondInT3")}</a>)}
   </li>;
 }
@@ -186,7 +188,7 @@ function IdleItem({ entry, now }: { entry: IdleBot; now: number }) {
     ? <time data-work-timing dateTime={lastActiveAt} title={fullTime(lastActiveAt, format)} className="min-w-0 break-words tabular-nums">{t("work.idle.lastActive", { time: clock(lastActiveAt, format, now) })}</time>
     : <span data-work-timing>{t("work.idle.noActivity")}</span>;
   return <li className="min-w-0 border-b border-line last:border-b-0">
-    <a href={`?${new URLSearchParams({ bot: botReferenceKey(bot) })}`} data-work-row data-idle-bot={bot.slug} className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={(event) => {
+    <a href={`?${new URLSearchParams({ bot: botReferenceKey(bot) })}`} data-work-row data-idle-bot={bot.slug} className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2.5 hover:bg-hover focus-visible:bg-hover" onClick={(event) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       if (bot.mainThreadId) selectThread(bot, bot.mainThreadId);
@@ -197,14 +199,12 @@ function IdleItem({ entry, now }: { entry: IdleBot; now: number }) {
         <span className="block break-words text-[14px] leading-5">{bot.name}</span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] leading-[18px] text-muted">
           {timing}
-          {lastStatus === "Failed" || lastStatus === "Stopped" ? <><span aria-hidden="true">·</span><span className={STATUS_TONE[lastStatus]}>{t(lastStatus === "Failed" ? "work.idle.lastFailed" : "work.idle.lastStopped")}</span></> : null}
+          {lastStatus === "Failed" || lastStatus === "Stopped" ? <><span aria-hidden="true">·</span><span className={lastStatus === "Failed" ? "work-failure" : undefined}>{t(lastStatus === "Failed" ? "work.idle.lastFailed" : "work.idle.lastStopped")}</span></> : null}
         </span>
       </span>
-      <span className="flex shrink-0 flex-col items-end text-[12px]">
-        <StatusBadge status="Idle" />
-        {lastActiveAt && <time dateTime={lastActiveAt} title={fullTime(lastActiveAt, format)} className="tabular-nums text-muted">{timeAgo(lastActiveAt, now, t, format)}</time>}
-      </span>
-      <ChevronRight size={15} aria-hidden="true" className="shrink-0 text-muted" />
+      <StatusColumn status="Idle">
+        {lastActiveAt && <time dateTime={lastActiveAt} title={fullTime(lastActiveAt, format)} className="tabular-nums">{timeAgo(lastActiveAt, now, t, format)}</time>}
+      </StatusColumn>
     </a>
   </li>;
 }
@@ -228,7 +228,9 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
   const machines = useApp(s => s.machines) ?? NO_MACHINES;
   const botCount = useMemo(() => Object.values(bots).filter(bot => !bot.hidden).length, [bots]);
   const [now, setNow] = useState(Date.now);
-  const [filter, setFilter] = useState<Filter>("all");
+  const [selected, setSelected] = useState<(typeof filters)[number]>(allWork);
+  const filter = selected.id;
+  const allFilter = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   // Thread groups may have been turned on or off in T3 Code since each machine was last read.
   useEffect(() => {
@@ -279,21 +281,33 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
     </header>
     <div ref={list} aria-keyshortcuts="j k ArrowDown ArrowUp" className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 pt-4 pb-8 sm:px-6 sm:pt-6">
       <div className="mx-auto flex max-w-[720px] flex-col gap-5">
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("work.filterAria")}>
-          {filters.map(({ id, labelKey }) => <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
-            className={clsx("rounded-full px-3 py-1 text-[13px]", filter === id ? "bg-pill text-pill-fg" : "bg-hover text-muted")}>
-            {t(labelKey)} <span className="tabular-nums opacity-70">{count(id)}</span>
-          </button>)}
+        <div className="work-filters" role="group" aria-label={t("work.filterAria")}>
+          {filters.map((option) => {
+            const { id, labelKey } = option;
+            const total = count(id);
+            return <button key={id} type="button" ref={id === "all" ? allFilter : undefined}
+              aria-pressed={filter === id} data-empty={total === 0} onClick={() => setSelected(option)}>
+              {t(labelKey)} <span className="work-count">{total}</span>
+            </button>;
+          })}
         </div>
-        {filter === "idle"
-          ? !idle.length && <p className="px-1 text-[13.5px] text-muted">{t("work.idle.empty")}</p>
-          : !shown.some(({ id }) => count(id)) && !showIdle && <p className="px-1 text-[13.5px] text-muted">{filter === "needs" ? t("nav.needsYouSummary", { count: 0 }) : t("nav.workEmpty")}</p>}
+        {count(filter) === 0 && <div className="flex flex-col items-center gap-2 py-10 text-center text-[14px]">
+          <Inbox size={24} className="text-muted" aria-hidden="true" />
+          <div role="status">
+            {filter !== "all" && <h2 className="mb-1 font-medium">{t(selected.labelKey)}</h2>}
+            <p>{emptyMessage(filter, t)}</p>
+          </div>
+          {count("all") > 0 && <button type="button" className="work-reset" onClick={() => {
+            setSelected(allWork);
+            allFilter.current?.focus();
+          }}><ArrowLeft size={15} aria-hidden="true" />{t("common.all")}</button>}
+        </div>}
         {shown.map(({ id, labelKey }) => {
           const items = visible.filter((row) => row.group === id);
           if (!items.length) return null;
           return <section key={id} aria-labelledby={`work-${id}`}>
-            <h2 id={`work-${id}`} className={clsx("mb-2 px-1 text-[13.5px] font-medium", filter !== "all" && "sr-only")}>{t(labelKey)}</h2>
-            <ul className="rounded-2xl border border-line bg-card p-1">
+            <h2 id={`work-${id}`} className={clsx("mb-2 text-[14px] font-medium", filter !== "all" && "sr-only")}>{t(labelKey)}</h2>
+            <ul className="rounded-2xl bg-card p-1">
               {groupedList(items, (row) => row.threadGroup ?? null).map((entry) => entry.kind === "row"
                 ? <WorkItem key={entry.row.id} row={entry.row} now={now} />
                 : <WorkGroup key={`group:${entry.group.id}`} group={entry.group} rows={entry.rows} now={now} />)}
@@ -301,8 +315,8 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
           </section>;
         })}
         {showIdle && <section aria-labelledby="work-idle" data-work-idle>
-          <h2 id="work-idle" className={clsx("mb-2 px-1 text-[13.5px] font-medium", filter !== "all" && "sr-only")}>{t("common.idle")}</h2>
-          <ul className="rounded-2xl border border-line bg-card p-1">
+          <h2 id="work-idle" className={clsx("mb-2 text-[14px] font-medium", filter !== "all" && "sr-only")}>{t("common.idle")}</h2>
+          <ul className="rounded-2xl bg-card p-1">
             {idle.map((entry) => <IdleItem key={entry.bot.slug} entry={entry} now={now} />)}
           </ul>
         </section>}
