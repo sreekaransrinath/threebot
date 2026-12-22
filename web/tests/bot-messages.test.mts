@@ -341,3 +341,13 @@ test('a later render of the same page file still hides that run\'s Library copy'
  const entries = buildEntries([page('first', 1, 'run-1', 'v1'), saved('copy-1', 2, 'run-1'), page('second', 3, 'run-2', 'v2'), saved('copy-2', 4, 'run-2')], ctx);
  assert.deepEqual(entries.filter(e => e.kind === 'page' || e.kind === 'file').map(e => e.id), ['first']);
 });
+test('a side chat shows a message from its own main chat as a thread report',()=>{
+ const incoming=item({type:'user_message',threadId:'side',senderThreadId:'a',createdBy:'agent',text:'From Alpha: Check this'});
+ const outgoing=sent({id:'send',threadId:'side',ordinal:2,input:{threadId:'a',message:'Done'},output:{threadId:'a',messageId:'reply'}});
+ const entries=buildEntries([incoming,outgoing],{...ctx,threadId:'side',threadTitle:()=> 'Alpha',toolCallSummary:i=>({id:i.id,at:i.completedAt,name:'t3_thread_send'})});
+ assert.equal(entries.some(e=>e.kind==='bot-event'),false);
+ const report=entries.find(e=>e.kind==='thread-report');
+ assert.equal(report.sender.threadId,'a');
+ assert.equal(report.summary,'Check this');
+ assert.equal(entries.find(e=>e.kind==='tool-group').calls[0].id,outgoing.id);
+});

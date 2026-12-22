@@ -1,7 +1,7 @@
 import { automatedMessage, type AutomatedMessage } from "./automatedMessage";
 import { REASONING_SELECT_DESCRIPTOR_IDS } from "./modelTraits";
 import type { Bot, ModelSelection, Run, RuntimeRequest, ScheduledTask, TurnItem } from "./types";
-import { botDelivery, selfSent, sendsToSelf, shortToolName } from "./botMessages";
+import { botDelivery, isExchangePeer, selfSent, sendsToSelf, shortToolName } from "./botMessages";
 import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRequests";
 import { parseReply, type ReplyQuote } from "./reply";
 import { startsDay } from "./messageTime";
@@ -290,7 +290,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         const linked = linkedSender(i);
         const fromAgent = i.createdBy === "agent" || i.senderThreadId || linked;
         if (fromAgent) {
-          if (peer) {
+          if (peer && isExchangePeer(ctx.bot, peer, ctx.localEnvironmentId)) {
             addPeer(peer, `peer-h-${i.id}`, i.messageId || i.id, "received", i.runId, at);
             break;
           }
@@ -505,6 +505,10 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           // Only a send on this machine can name a Bot here: `botsByThread` holds this machine's Bots.
           const delivery = botDelivery(i, senderEnvironmentId);
           const target = delivery && ctx.botsByThread.get(delivery.recipientThreadId);
+          if (target && !isExchangePeer(ctx.bot, target, ctx.localEnvironmentId)) {
+            addToolCall(i);
+            break;
+          }
           if (target) {
             addPeer(target, i.id, delivery.id, "sent", i.runId, delivery.at);
             break;
