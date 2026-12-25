@@ -17,11 +17,15 @@ import { withTimeout } from "./timeout.mts";
 import type { ExtraTools, McpAuth, ToolResult } from "./vault-mcp.mts";
 
 export const USAGE_LIMITS_CACHE_TTL_MS = 15_000;
+/** A refresh this soon after another one repeats its result, even a failure, so a Bot in a loop cannot hammer T3. */
+export const USAGE_LIMITS_REFRESH_FLOOR_MS = 3_000;
 export const USAGE_LIMITS_TIMEOUT_MS = 5_000;
 const LABS = ["all", "anthropic", "openai", "google", "xai", "other"] as const satisfies readonly UsageLabFilter[];
 /** Longest text shown to a Bot, and the longest that is looked at to produce it. */
 const MAX_TEXT_CHARS = 200;
 export const USAGE_LIMITS_MAX_SOURCE_CHARS = 2_000;
+/** The only reasons T3's contract has. Even one odd word could be a host name, so anything else is "unknown". */
+const UNAVAILABLE_REASONS: readonly string[] = ["unsupported", "probeFailed"];
 const READ_FAILED = "Couldn't read usage limits from T3 Code right now. Try again shortly.";
 
 /** Short MCP server instructions appended to `initialize` alongside the other built-in tools. */
@@ -33,12 +37,12 @@ export const USAGE_LIMITS_MCP_TOOLS = [
     name: "usage_limits",
     title: "Read provider usage limits",
     description:
-      "Read the usage limits T3 Code reports for the connected provider accounts (Claude, Codex, Antigravity and others). Each window has usedPercent, remainingPercent and resetsAt. Times are UTC; timeZone is the user's. checkedAt is when T3 last checked that provider. A window whose resetsAt has passed has already reset, so its percentages are out of date. warnings appears only when part of the data could not be read. Read-only.",
+      "Read the usage limits T3 Code reports for the connected provider accounts (Claude, Codex, Antigravity and others). Each window has usedPercent, remainingPercent and resetsAt. Times are UTC; timeZone is the user's. checkedAt is when T3 last checked that provider. A window whose resetsAt has passed has already reset, so its percentages are out of date. unavailableReason, when there is one, is unsupported, probeFailed or unknown. warnings appears only when T3's live limits or provider config could not be read; CLIProxyAPI hub and OpenCode Go limits that did not arrive in time are left out without one. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
         lab: { type: "string", enum: [...LABS], description: "Only providers of this AI lab. Defaults to all." },
-        refresh: { type: "boolean", description: "Skip this tool's short cache and ask T3 again. Defaults to false." },
+        refresh: { type: "boolean", description: `Skip this tool's short cache and ask T3 again. Within ${USAGE_LIMITS_REFRESH_FLOOR_MS / 1000} seconds of the last refresh it repeats that refresh's result, even a failed one. Defaults to false.` },
       },
     },
     annotations: { readOnlyHint: true },
@@ -100,26 +104,43 @@ export function createUsageLimitsTools(deps: UsageLimitsToolsDeps) {
   const log = deps.log ?? ((_line: string) => {});
   const clean = (text: string) => cleanText(text, deps.maskText);
 
+  let latest = -Infinity;
+  /** How often the clock was seen going back, so a refresh can tell whether that happened while it ran. */
+  let setbacks = 0;
+  /** The time. When the clock was set back, answers from "the future" go first, or they would look new for too long. */
+  function clock(): number {
+    const time = now();
+    if (time < latest) {
+      setbacks++;
+      limitsReader.dropCached();
+      configReader.dropCached();
+      if (lastRefresh?.doneAt !== undefined) lastRefresh = undefined;
+    }
+    latest = time;
+    return time;
+  }
+
   // One reader per source, so a failed or slow read never blocks the other. Only real answers are
-  // cached, and calls that overlap share one request. A refresh never joins an ordinary read, which may
-  // have started before whatever the Bot wants to see, but refreshes that overlap share theirs.
+  // cached, and ordinary calls join a read under way. A refresh always starts its own: an ordinary read
+  // may have started before whatever the Bot wants to see.
   function sourceReader(read: () => Promise<unknown>, label: string, usable: (value: object) => boolean = () => true) {
     let cached: SourceRead | undefined;
     let pending: Promise<SourceRead> | undefined;
-    let pendingRefresh = false;
     return {
+      dropCached() { cached = undefined; },
       clear() { cached = pending = undefined; },
       read(refresh: boolean): Promise<SourceRead> {
-        if (pending && (pendingRefresh || !refresh)) return pending;
+        if (!refresh && pending) return pending;
+        const time = clock();
+        if (!refresh && cached && time - cached.at < USAGE_LIMITS_CACHE_TTL_MS) return Promise.resolve(cached);
         // Gone even if the refresh fails: the next call must not bring the older numbers back as current.
         if (refresh) cached = undefined;
-        if (cached && now() - cached.at < USAGE_LIMITS_CACHE_TTL_MS) return Promise.resolve(cached);
         const task: Promise<SourceRead> = withTimeout(Promise.resolve().then(read), timeoutMs, "timed out")
           .then((value) => {
             // Both readers resolve to null when T3 is not connected, and config also when T3 could not be read.
             if (typeof value !== "object" || value === null) throw new Error("no data");
             if (!usable(value)) throw new Error("unexpected answer");
-            const result = { at: now(), value, failed: false };
+            const result = { at: clock(), value, failed: false };
             // A slower, older read must not replace what a refresh or a new T3 token already superseded.
             if (pending === task) cached = result;
             return result;
@@ -128,23 +149,47 @@ export function createUsageLimitsTools(deps: UsageLimitsToolsDeps) {
             // An older T3 without this RPC is not a failure: its config carries the limits.
             const failed = !isFeatureUnsupported(error);
             if (failed) log(`usage_limits: ${label} failed: ${clean(error instanceof Error ? error.message : String(error))}`);
-            return { at: now(), value: null, failed };
+            return { at: clock(), value: null, failed };
           })
           .finally(() => { if (pending === task) pending = undefined; });
         pending = task;
-        pendingRefresh = refresh;
         return task;
       },
     };
   }
   const limitsReader = sourceReader(deps.readProviderUsageLimits, "live limits read");
   const configReader = sourceReader(deps.readProviderConfig, "provider config read", isProviderConfig);
+  const readSources = (refresh: boolean) => Promise.all([limitsReader.read(refresh), configReader.read(refresh)]);
 
   async function readTimeZone(): Promise<string> {
     const zone = deps.getTimeZone
       ? await withTimeout(Promise.resolve().then(deps.getTimeZone), timeoutMs, "timed out").catch(() => undefined)
       : undefined;
     return zone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  }
+
+  /** Everything one answer is made of. */
+  const readAll = (refresh: boolean) => Promise.all([readSources(refresh), readTimeZone()]);
+
+  // The last refresh, timezone included, kept apart from the source caches because it counts even when it
+  // failed: that is when a Bot is most likely to retry in a loop. `doneAt` is unset while it is under way.
+  let lastRefresh: { answer: ReturnType<typeof readAll>; doneAt?: number } | undefined;
+
+  /** Asks T3 again, or repeats the last refresh while it is under way or finished less than the floor ago. */
+  function refreshAll(): ReturnType<typeof readAll> {
+    const time = clock();
+    if (lastRefresh && (lastRefresh.doneAt === undefined || time - lastRefresh.doneAt < USAGE_LIMITS_REFRESH_FLOOR_MS)) return lastRefresh.answer;
+    const setbacksBefore = setbacks;
+    const attempt: NonNullable<typeof lastRefresh> = {
+      answer: readAll(true).finally(() => {
+        const doneAt = clock();
+        // When the clock went back meanwhile, a source may carry a time still to come: never repeat that.
+        if (setbacks === setbacksBefore) attempt.doneAt = doneAt;
+        else if (lastRefresh === attempt) lastRefresh = undefined;
+      }),
+    };
+    lastRefresh = attempt;
+    return attempt.answer;
   }
 
   const windowView = (win: ProviderLimitWindow) => ({
@@ -158,6 +203,8 @@ export function createUsageLimitsTools(deps: UsageLimitsToolsDeps) {
     windowDays: win.windowDays,
   });
 
+  const reasonView = (reason: string) => (UNAVAILABLE_REASONS.includes(reason) ? reason : "unknown");
+
   // Field by field on purpose: anything the parser learns to carry later stays private until added here.
   const providerView = (provider: ParsedProviderLimit) => ({
     id: clean(provider.id),
@@ -166,7 +213,7 @@ export function createUsageLimitsTools(deps: UsageLimitsToolsDeps) {
     driver: clean(provider.driver),
     checkedAt: utc(provider.checkedAt),
     unavailable: provider.unavailable,
-    unavailableReason: provider.unavailableReason ? clean(provider.unavailableReason) : null,
+    unavailableReason: provider.unavailableReason ? reasonView(provider.unavailableReason) : null,
     resetCredits: provider.resetCredits,
     // The parser keeps only percentages from 0 to 100; JSON would turn anything non-finite into null.
     windows: provider.windows.filter((win) => Number.isFinite(win.usedPercent)).map(windowView),
@@ -184,7 +231,7 @@ export function createUsageLimitsTools(deps: UsageLimitsToolsDeps) {
     if (typeof refresh !== "boolean") return toolError("refresh must be true or false.");
 
     try {
-      const [limits, config, timeZone] = await Promise.all([limitsReader.read(refresh), configReader.read(refresh), readTimeZone()]);
+      const [[limits, config], timeZone] = await (refresh ? refreshAll() : readAll(false));
       const providers = mergeProviderUsageWithConfig(parseProviderUsageLimits(limits.value), config.value);
       // An empty list would read as "no limits", so say when it only means that nothing could be read.
       const sources = [limits, config].filter((source) => source.value !== null);
@@ -211,8 +258,9 @@ export function createUsageLimitsTools(deps: UsageLimitsToolsDeps) {
     }
   }
 
-  /** Forget everything read so far: for a new T3 token. */
+  /** Forget everything read so far, the last refresh included: for a new T3 token. */
   function clearCache() {
+    lastRefresh = undefined;
     limitsReader.clear();
     configReader.clear();
   }

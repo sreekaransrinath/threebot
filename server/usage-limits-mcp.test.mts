@@ -17,6 +17,7 @@ import {
   USAGE_LIMITS_MAX_SOURCE_CHARS,
   USAGE_LIMITS_MCP_INSTRUCTIONS,
   USAGE_LIMITS_MCP_TOOLS,
+  USAGE_LIMITS_REFRESH_FLOOR_MS,
   type UsageLimitsToolsDeps,
 } from "./usage-limits-mcp.mts";
 import type { McpAuth, ToolResult } from "./vault-mcp.mts";
@@ -136,7 +137,25 @@ test("filters by lab", async () => {
 test("never returns config blobs, credentials, links or emails", async () => {
   const text = textOf(await make().call("usage_limits"));
   assert.doesNotMatch(text, /TOPSECRET|https?:|me@example\.com|external|apiKey|env/);
-  assert.equal(byId(JSON.parse(text), "grok").unavailableReason, "Sign in at [link] as [email] with [REDACTED]");
+  assert.equal(byId(JSON.parse(text), "grok").unavailableReason, "unknown");
+});
+
+test("unavailableReason is one of T3's codes, and never any other upstream text", async () => {
+  for (const code of ["unsupported", "probeFailed"]) {
+    assert.equal((await shown({ reason: code })).unavailableReason, code);
+    assert.equal((await shown({ reason: ` ${code}\n` })).unavailableReason, code, "the parser trims it");
+  }
+  for (const reason of [
+    "192.168.1.20:8317", "10.0.0.5", "connect ECONNREFUSED 10.0.0.5:8317", "[::1]:8080", "::1", "fe80::1%eth0", "2001:db8::8a2e:370:7334", "::ffff:10.0.0.5",
+    "hub.internal.example.com", "my-host.local:3000", "my-host.local", "buildbox", "nas-01", "BUILD_SERVER", "getaddrinfo ENOTFOUND buildbox", "0x0a000005", "167772165",
+    "https://hub.example.test/v0?key=abc", "file:///etc/passwd", "/home/me/.codex/auth.json", "C:\\Users\\me\\auth.json", "\\\\nas\\share",
+    "me@example.com", "hunter2", "Sign in again", "probeFailed at buildbox", "probeFailed\nbuildbox", "probeFailed:10.0.0.5", "PROBEFAILED", "probeFailed\u200b",
+    "constructor", "__proto__", "[REDACTED]",
+  ]) {
+    assert.equal((await shown({ reason })).unavailableReason, "unknown", reason);
+  }
+  for (const reason of ["", "  "]) assert.equal((await shown({ reason })).unavailableReason, null, "T3 gave no reason");
+  assert.equal((await shown({ reason: "buildbox" })).unavailable, true, "the account still reads as unavailable");
 });
 
 test("hides links and emails in any text field and keeps ordinary names", async () => {
@@ -152,7 +171,6 @@ test("hides links and emails in any text field and keeps ordinary names", async 
     ["  two\n lines\t", "two lines"],
   ] as const) {
     assert.equal((await shown({ name: input })).name, expected, input);
-    assert.equal((await shown({ reason: input })).unavailableReason, expected, input);
   }
 });
 
@@ -165,9 +183,9 @@ test("masks secrets the gateway knows in every text field, before anything is cu
 
   // Across the 200 character cut, and across the source limit behind text that collapses to nothing.
   for (const prefix of ["x".repeat(190), " ".repeat(USAGE_LIMITS_MAX_SOURCE_CHARS - 10)]) {
-    const { unavailableReason } = await shown({ reason: `a${prefix}${secret}` }, maskText);
-    assert.doesNotMatch(unavailableReason, /plain/);
-    assert.ok(unavailableReason.length <= 200);
+    const { name } = await shown({ name: `a${prefix}${secret}` }, maskText);
+    assert.doesNotMatch(name, /plain/);
+    assert.ok(name.length <= 200);
   }
 
   const lines: string[] = [];
@@ -180,11 +198,12 @@ test("hostile text is cleaned in linear time", async () => {
   const units = ["a", "a.", "a@", "!@!.", "a@a.", "a.aa", "a+", "eyJ-", "://", " ", "-----BEGIN PRIVATE KEY-----", "password", "https://a:"];
   const started = performance.now();
   for (const unit of units) {
-    for (const length of [USAGE_LIMITS_MAX_SOURCE_CHARS, 1_000_000]) {
-      const reason = `x${unit.repeat(Math.ceil(length / unit.length))}`.slice(0, length - 1) + "x";
-      const { unavailableReason } = await shown({ reason }, maskText);
-      assert.ok(unavailableReason.length <= 200);
-      if (length > USAGE_LIMITS_MAX_SOURCE_CHARS) assert.equal(unavailableReason, "[too long to show]");
+    for (const length of [USAGE_LIMITS_MAX_SOURCE_CHARS, 100_000, 1_000_000]) {
+      const text = `x${unit.repeat(Math.ceil(length / unit.length))}`.slice(0, length - 1) + "x";
+      const { name } = await shown({ name: text }, maskText);
+      assert.ok(name.length <= 200);
+      if (length > USAGE_LIMITS_MAX_SOURCE_CHARS) assert.equal(name, "[too long to show]");
+      assert.equal((await shown({ reason: text }, maskText)).unavailableReason, "unknown");
     }
   }
   // A few milliseconds in practice. A quadratic pattern on the long inputs takes minutes.
@@ -222,6 +241,239 @@ test("caches reads for the TTL, shares overlapping ones, and refresh asks again"
   assert.deepEqual(reads, { limits: 3, config: 3 });
 });
 
+test("a refresh right after another one gets its answer, with its own time, until the floor has passed", async () => {
+  const start = Date.parse(T);
+  let clock = start;
+  const reads = { limits: 0, config: 0 };
+  const { call } = make({
+    now: () => clock,
+    readProviderUsageLimits: async () => { reads.limits++; return LIMITS; },
+    readProviderConfig: async () => { reads.config++; return CONFIG; },
+  });
+  const refreshedAt = async () => body(await call("usage_limits", { refresh: true })).updatedAt;
+  await call("usage_limits");
+  assert.equal(await refreshedAt(), T);
+  assert.deepEqual(reads, { limits: 2, config: 2 }, "an ordinary read does not hold a refresh back");
+  // A loop that refreshes every 100 ms, with ordinary calls in between.
+  for (clock = start; clock < start + USAGE_LIMITS_REFRESH_FLOOR_MS; clock += 100) {
+    assert.equal(await refreshedAt(), T, "a repeated answer keeps its own time");
+    await call("usage_limits");
+  }
+  clock = start + USAGE_LIMITS_REFRESH_FLOOR_MS - 1;
+  assert.equal(await refreshedAt(), T);
+  assert.deepEqual(reads, { limits: 2, config: 2 });
+  clock += 1;
+  assert.equal(await refreshedAt(), new Date(clock).toISOString(), "repeated answers do not extend the floor");
+  assert.deepEqual(reads, { limits: 3, config: 3 });
+  // The computer's clock was set back an hour.
+  clock -= 3_600_000;
+  assert.equal(await refreshedAt(), new Date(clock).toISOString());
+  assert.deepEqual(reads, { limits: 4, config: 4 });
+});
+
+test("a failed refresh starts the floor too, whichever source failed, and ordinary calls still ask again", async () => {
+  const start = Date.parse(T);
+  const cases = [
+    { name: "live", limitsFail: true, configFail: false, warnings: [LIVE_WARNING] },
+    { name: "config", limitsFail: false, configFail: true, warnings: [CONFIG_WARNING] },
+    { name: "both", limitsFail: true, configFail: true, warnings: null },
+  ];
+  for (const { name, limitsFail, configFail, warnings } of cases) {
+    // What ends the floor: time, or a new T3 token.
+    for (const recovery of ["time", "token"]) {
+      const label = `${name} failed, then ${recovery}`;
+      let clock = start;
+      let down = true;
+      const reads = { limits: 0, config: 0 };
+      const { call, clearCache } = make({
+        now: () => clock,
+        readProviderUsageLimits: async () => { reads.limits++; return down && limitsFail ? boom() : LIMITS; },
+        readProviderConfig: async () => { reads.config++; return down && configFail ? { providers: null } : CONFIG; },
+      });
+      const refresh = () => call("usage_limits", { refresh: true });
+      const first = await refresh();
+      if (warnings) {
+        assert.deepEqual(body(first).warnings, warnings, label);
+        assert.equal(body(first).updatedAt, T, label);
+      } else {
+        assert.equal(first.isError, true, label);
+        assert.equal(textOf(first), READ_FAILED, label);
+      }
+      for (let i = 1; i < 30; i++) {
+        clock = start + i * 100;
+        assert.deepEqual(await refresh(), first, label);
+      }
+      assert.deepEqual(reads, { limits: 1, config: 1 }, `${label}: 30 refreshes ask T3 once`);
+
+      // T3 is back, still inside the floor: a refresh repeats its result, an ordinary call asks for what failed.
+      down = false;
+      clock = start + USAGE_LIMITS_REFRESH_FLOOR_MS - 1;
+      assert.deepEqual(await refresh(), first, label);
+      const ordinary = body(await call("usage_limits"));
+      assert.equal(ordinary.warnings, undefined, label);
+      assert.equal(ordinary.providerCount, 4, label);
+      const asked = { limits: limitsFail ? 2 : 1, config: configFail ? 2 : 1 };
+      assert.deepEqual(reads, asked, label);
+
+      if (recovery === "time") clock += 1;
+      else clearCache();
+      const recovered = body(await refresh());
+      assert.equal(recovered.warnings, undefined, label);
+      assert.equal(recovered.providerCount, 4, label);
+      assert.equal(recovered.updatedAt, new Date(clock).toISOString(), label);
+      assert.deepEqual(reads, { limits: asked.limits + 1, config: asked.config + 1 }, label);
+    }
+  }
+});
+
+test("the floor starts when the whole refresh is done, and refreshes until then join it", async () => {
+  let clock = Date.parse(T);
+  let limitsReads = 0;
+  const gates: Array<(value: unknown) => void> = [];
+  const { call } = make({
+    now: () => clock,
+    readProviderUsageLimits: async () => { limitsReads++; return boom(); },
+    readProviderConfig: () => new Promise((resolve) => gates.push(resolve)),
+  });
+  const refresh = () => call("usage_limits", { refresh: true });
+  const first = refresh(); await tick();
+  // The live read failed at once; the config read takes longer than the floor.
+  clock += USAGE_LIMITS_REFRESH_FLOOR_MS + 1;
+  const joined = refresh(); await tick();
+  assert.deepEqual([limitsReads, gates.length], [1, 1]);
+  gates[0]!(CONFIG);
+  assert.deepEqual(await joined, await first);
+  clock += USAGE_LIMITS_REFRESH_FLOOR_MS - 1;
+  assert.deepEqual(await refresh(), await first);
+  assert.deepEqual([limitsReads, gates.length], [1, 1]);
+  clock += 1;
+  const next = refresh(); await tick();
+  assert.deepEqual([limitsReads, gates.length], [2, 2]);
+  gates[1]!(CONFIG);
+  await next;
+});
+
+test("a refresh is not done until its timezone lookup is, and refreshes until then join it", async () => {
+  let clock = Date.parse(T);
+  const reads = { limits: 0, config: 0, zone: 0 };
+  let zoneReady = (_zone: string) => {};
+  const { call } = make({
+    now: () => clock,
+    readProviderUsageLimits: async () => { reads.limits++; return LIMITS; },
+    readProviderConfig: async () => { reads.config++; return CONFIG; },
+    getTimeZone: () => (reads.zone++ === 0 ? new Promise((resolve) => { zoneReady = resolve; }) : Promise.resolve("UTC")),
+  });
+  const refresh = () => call("usage_limits", { refresh: true });
+  const first = refresh(); await tick();
+  // Both sources answered at once; reading the settings takes longer than the floor.
+  clock += USAGE_LIMITS_REFRESH_FLOOR_MS + 100;
+  const joined = refresh(); await tick();
+  zoneReady("America/New_York");
+  assert.equal(body(await first).updatedAt, T);
+  assert.deepEqual(await joined, await first);
+  assert.deepEqual(await refresh(), await first, "an immediate retry repeats the answer");
+  clock += USAGE_LIMITS_REFRESH_FLOOR_MS - 1;
+  assert.deepEqual(await refresh(), await first);
+  assert.deepEqual(reads, { limits: 1, config: 1, zone: 1 });
+  clock += 1;
+  assert.equal(body(await refresh()).timeZone, "UTC");
+  assert.deepEqual(reads, { limits: 2, config: 2, zone: 2 });
+});
+
+test("a refresh during which the clock was set back is never repeated", async () => {
+  const start = Date.parse(T);
+  // The clock goes back after the live limits arrived: before the config read fails, or during the timezone lookup.
+  for (const during of ["config", "timezone"]) {
+    let clock = start;
+    const reads = { limits: 0, config: 0 };
+    let configFails = (_error: Error) => {};
+    let zoneReady = (_zone: string) => {};
+    const { call } = make({
+      now: () => clock,
+      readProviderUsageLimits: async () => { reads.limits++; return LIMITS; },
+      readProviderConfig: () => (reads.config++ === 0 ? new Promise((_resolve, reject) => { configFails = reject; }) : Promise.resolve(CONFIG)),
+      getTimeZone: () => (reads.config < 2 ? new Promise((resolve) => { zoneReady = resolve; }) : Promise.resolve("UTC")),
+    });
+    const refresh = () => call("usage_limits", { refresh: true });
+    const first = refresh(); await tick();
+    if (during === "config") clock = start - 60_000;
+    configFails(new Error("nope")); await tick();
+    clock = start - 60_000;
+    zoneReady("UTC");
+    assert.deepEqual(body(await first).warnings, [CONFIG_WARNING], during);
+    clock += 100;
+    const next = body(await refresh());
+    assert.deepEqual(reads, { limits: 2, config: 2 }, during);
+    assert.equal(next.updatedAt, new Date(clock).toISOString(), `${during}: not a time still to come`);
+    assert.equal(next.warnings, undefined, during);
+    // The clean refresh starts the floor as usual.
+    assert.deepEqual(body(await refresh()), next, during);
+    assert.deepEqual(reads, { limits: 2, config: 2 }, during);
+  }
+});
+
+test("setting the clock back drops the cache and the floor for good", async () => {
+  const start = Date.parse(T);
+  for (const live of [async () => LIMITS, boom]) {
+    let clock = start;
+    let configReads = 0;
+    const { call } = make({ now: () => clock, readProviderUsageLimits: live, readProviderConfig: async () => { configReads++; return CONFIG; } });
+    const refresh = () => call("usage_limits", { refresh: true });
+    await refresh();
+    clock = start - 60_000;
+    await call("usage_limits");
+    assert.equal(configReads, 2, "the cached answer is from later than now");
+    // Back at the time of the first refresh, a minute after it: that result must not look new again.
+    clock = start;
+    assert.equal(body(await refresh()).updatedAt, T);
+    assert.equal(configReads, 3);
+    clock = start - 1;
+    await refresh();
+    assert.equal(configReads, 4, "a refresh right after the clock went back asks again");
+  }
+});
+
+test("a new T3 token ends the floor at once", async () => {
+  const gates: Array<(value: unknown) => void> = [];
+  const { call, clearCache } = make({
+    now: () => Date.parse(T), // Never leaves the floor.
+    readProviderConfig: async () => ({}), readProviderUsageLimits: () => new Promise((resolve) => gates.push(resolve)),
+  });
+  const row = (usedPercent: number) => [{ instanceId: "codex", window: "weekly", usedPercent }];
+  const used = async (result: Promise<ToolResult>) => body(await result).providers[0].windows[0].usedPercent;
+  const refresh = () => call("usage_limits", { refresh: true });
+  const first = refresh(); await tick();
+  gates[0]!(row(10));
+  assert.equal(await used(first), 10);
+  assert.equal(await used(refresh()), 10);
+  assert.equal(gates.length, 1);
+
+  clearCache();
+  const underWay = refresh(); await tick();
+  assert.equal(gates.length, 2);
+  // Another token while that refresh is still running: its late answer starts no floor for the new one.
+  clearCache();
+  gates[1]!(row(20));
+  assert.equal(await used(underWay), 20);
+  const next = refresh(); await tick();
+  assert.equal(gates.length, 3);
+  gates[2]!(row(30));
+  assert.equal(await used(next), 30);
+  assert.equal(await used(refresh()), 30);
+  assert.equal(gates.length, 3);
+
+  // The same when the late answer is a failure.
+  clearCache();
+  const failing = refresh(); await tick();
+  clearCache();
+  gates[3]!(null);
+  assert.equal((await failing).isError, true);
+  const last = refresh(); await tick();
+  assert.equal(gates.length, 5);
+  gates[4]!(row(40));
+  assert.equal(await used(last), 40);
+});
+
 test("an older slow read never replaces a refreshed one", async () => {
   const gates: Array<(value: unknown) => void> = [];
   const { call } = make({ readProviderConfig: async () => ({}), readProviderUsageLimits: () => new Promise((resolve) => gates.push(resolve)) });
@@ -242,7 +494,9 @@ test("an older slow read never replaces a refreshed one", async () => {
 
 test("overlapping refreshes share one read", async () => {
   const gates = { limits: [] as Array<(value: unknown) => void>, config: [] as Array<(value: unknown) => void> };
+  let clock = Date.parse(T);
   const { call } = make({
+    now: () => clock,
     readProviderUsageLimits: () => new Promise((resolve) => gates.limits.push(resolve)),
     readProviderConfig: () => new Promise((resolve) => gates.config.push(resolve)),
   });
@@ -256,7 +510,8 @@ test("overlapping refreshes share one read", async () => {
   gates.limits[0]!(row(20)); gates.config[0]!({});
   assert.deepEqual(await Promise.all(first.map(used)), [20, 20, 20]);
 
-  // A finished refresh is not joined: the next one asks again.
+  // A finished refresh is not joined: past the floor, the next one asks again.
+  clock += USAGE_LIMITS_REFRESH_FLOOR_MS;
   const second = refresh(); await tick();
   assert.deepEqual(reads(), [2, 2]);
   gates.limits[1]!(row(30)); gates.config[1]!({});
