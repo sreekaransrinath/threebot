@@ -113,7 +113,7 @@ test("an unanswered install sees the stats card once a Bot has answered, and nev
     await act(async () => { useApp.setState(answered); await flush(); });
     assert.ok(view.stats(), "shown after a completed reply");
     assert.match(view.stats()!.textContent ?? "", /Usage stats\?/);
-    assert.match(view.stats()!.textContent ?? "", /Only Threebot version, OS, and token counts per model/);
+    assert.match(view.stats()!.textContent ?? "", /Once a day: a random install ID, versions, OS, rough Bot and routine counts, features on, and tokens per model/);
     assert.equal(view.star(), null, "one quiet card at a time");
   } finally { await view.unmount(); }
 });
@@ -165,7 +165,7 @@ test("Share saves yes, × saves no, and either puts the card away for good", asy
   }
 });
 
-test("installs that answered in the first-run wizard, or block stats, never see the stats card", async () => {
+test("installs that already answered, or block stats, never see the stats card", async () => {
   for (const status of [{ asked: true, blockedBy: null, enabled: false }, { asked: false, blockedBy: "DO_NOT_TRACK", enabled: false }]) {
     telemetry = status;
     const view = await mount(answered);
@@ -174,7 +174,7 @@ test("installs that answered in the first-run wizard, or block stats, never see 
       assert.ok(view.star(), "the star card has its turn");
     } finally { await view.unmount(); }
   }
-  // The wizard's answer saved only in this browser (the gateway save failed) still counts.
+  // An answer saved only in this browser (the gateway save failed) still counts.
   telemetry = { asked: false, blockedBy: null, enabled: false };
   localStorage.setItem(STATS_ASKED_KEY, "1");
   const local = await mount(answered);
@@ -190,6 +190,41 @@ test("after the stats answer, the star card still waits for real value", async (
     await act(async () => { localStorage.setItem("bot.valueSignals", VALUED); window.dispatchEvent(new Event("threebot:value-signals")); await flush(); });
     assert.ok(view.star(), "shown at three finished turns");
     assert.equal(view.stats(), null, "never two cards at once");
+  } finally { await view.unmount(); }
+});
+
+test("one card at a time: the checklist first, the stats card once a Bot answers, then the checklist again", async () => {
+  // A fresh install: one Bot made just now, no routine yet, so the Day-1 checklist is due.
+  const fresh = { ...bot, createdAt: new Date().toISOString(), hidden: false };
+  const view = await mount({ bots: { alpha: fresh }, tasks: [], tasksLoaded: true, needsT3Setup: false, providers: [] }, {}, { value: false });
+  const quickstart = () => document.querySelector(".quickstart-card");
+  const cards = () => document.querySelectorAll(".quickstart-card, .stats-reminder, .star-reminder").length;
+  try {
+    assert.ok(quickstart(), "before any reply: the checklist");
+    assert.equal(view.stats(), null, "and no stats question yet");
+    assert.equal(cards(), 1);
+    await act(async () => { useApp.setState(answered); await flush(); });
+    assert.ok(view.stats(), "a Bot answered and the question was never answered: the stats card takes the slot");
+    assert.equal(quickstart(), null, "the checklist pauses meanwhile");
+    assert.equal(cards(), 1);
+    const no = [...view.stats()!.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "No thanks")!;
+    await act(async () => { no.click(); await flush(); });
+    assert.deepEqual(telemetryPuts, [{ enabled: false }]);
+    assert.equal(view.stats(), null, "answered for good");
+    assert.ok(quickstart(), "the checklist comes back where it left off");
+    assert.equal(view.star(), null, "the star waits for the checklist to finish");
+    assert.equal(cards(), 1);
+  } finally { await view.unmount(); }
+});
+
+test("an install that already answered keeps the checklist after a reply, with no stats card", async () => {
+  telemetry = { asked: true, blockedBy: null, enabled: false };
+  const fresh = { ...bot, createdAt: new Date().toISOString(), hidden: false };
+  const view = await mount({ bots: { alpha: fresh }, tasks: [], tasksLoaded: true, needsT3Setup: false, providers: [], ...answered });
+  try {
+    assert.ok(document.querySelector(".quickstart-card"));
+    assert.equal(view.stats(), null);
+    assert.equal(view.star(), null, "one card at a time");
   } finally { await view.unmount(); }
 });
 
