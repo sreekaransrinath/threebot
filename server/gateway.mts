@@ -5,6 +5,7 @@ import http from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { isAvatarColor } from "../shared/avatar-color.mts";
 import { normalizeIosStatusBarStyle } from "../shared/ios-status-bar.mts";
@@ -103,7 +104,7 @@ import { createUsageDashboardRoutes } from "./routes/usage-dashboard.mts";
 import { createVaultRoutes } from "./routes/vault.mts";
 import { createVoiceRoutes } from "./routes/voice.mts";
 import { createWebhookRoutes } from "./routes/webhooks.mts";
-import { sandboxConfig } from "./sandbox.mts";
+import { sandboxWarning } from "./sandbox.mts";
 import { createGatewaySecretMasker, createServerRevealStore } from "./secret-mask.mts";
 import { createSiteIcons } from "./site-icons.mts";
 import { createT3Adapter } from "./t3-adapter.mts";
@@ -353,7 +354,8 @@ db.migrateFromJson(appDir);
 const recordAudit = (entry: AuditInput) => {
   try { db.recordAudit(entry); } catch (error) { console.error("audit log", (error as Error).message); }
 };
-const sandbox = sandboxConfig();
+const sandboxIgnored = sandboxWarning();
+if (sandboxIgnored) console.warn(sandboxIgnored);
 const projectsFile = path.join(appDir, "projects.json");
 
 let lastKnownLocalEnvId: string | null = null;
@@ -1002,7 +1004,7 @@ const settleBots = () => {
   void botEnvs.settleBotThreads().catch((error) => console.error("[settle]", (error as Error).message ?? error)).finally(() => { settling = false; });
 };
 const settingsRoutes = createSettingsRoutes({
-  settingsStore, auth, botsRoot: cfg.botsRoot, sandboxMode: sandbox.mode, remoteOnly,
+  settingsStore, auth, botsRoot: cfg.botsRoot, remoteOnly,
   hasLocalToken: () => Boolean(localToken),
   executorPublicUrl: async () => (executorConfig.profile?.credential && (await executorLabOn()) ? executorConfig.profile.publicUrl : null),
   executorConfigured: Boolean(executorConfig.profile),
@@ -1091,7 +1093,9 @@ const authenticatedHandlers = [
 ];
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url!, "http://x");
+  // Not `new URL`: it throws on a path such as `//`, and a rejection here would stop the gateway for everyone.
+  const url = URL.parse(req.url!, "http://x");
+  if (!url) return send(res, 400, "bad request");
   const p = url.pathname;
   try {
     if (secondaryProfile && !isLocalProfileRequest(req, profileId, cfg.port, { allowLoopbackHost: p === "/mcp/bot" || p === "/mcp/browser" || p === "/mcp/executor" })) {
@@ -1151,23 +1155,34 @@ const server = http.createServer(async (req, res) => {
 });
 auth.attachServer(server);
 
-server.on("upgrade", async (req, socket, head) => {
+async function handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer) {
+  // Node takes its own error listener off an upgraded socket. Without one, a phone that drops its connection while
+  // the checks below are awaited would stop the gateway.
+  socket.on("error", () => socket.destroy());
   auth.upgraded.add(socket as Socket);
   socket.once("close", () => auth.upgraded.delete(socket as Socket));
   if (auth.publicPortClosed(req) || (secondaryProfile && !isLocalProfileRequest(req, profileId, cfg.port))) {
     socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
     return socket.destroy();
   }
+  const url = URL.parse(req.url!, "http://x");
+  if (!url) {
+    socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    return socket.destroy();
+  }
   // Ahead of the same-origin check: the extension's origin is never this app's, and it carries its own token.
-  if (URL.parse(req.url!, "http://x")?.pathname === BROWSER_WS_PATH) return browserBridgeRoutes.upgrade(req, socket, head);
+  if (url.pathname === BROWSER_WS_PATH) return browserBridgeRoutes.upgrade(req, socket, head);
   if (!checkOrigin(req)) {
     console.warn(`refused cross-site WebSocket from ${String(req.headers.origin ?? "unknown").slice(0, 120)}`);
     socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     return socket.destroy();
   }
-  const url = new URL(req.url!, "http://x");
   if (url.pathname === "/api/voice/cloud/live") return voiceRoutes.liveDictationUpgrade(req, socket, head, url);
   return upgradeT3(req, socket, head, url, { authed: auth.authed, resolveEnvironment });
+}
+// Nothing awaits an event listener: a rejection that got out of here would stop the gateway.
+server.on("upgrade", (req, socket, head) => {
+  handleUpgrade(req, socket, head).catch((error) => { console.error("WebSocket upgrade failed", error); socket.destroy(); });
 });
 
 // ---------- startup & shutdown ----------
