@@ -151,6 +151,7 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
   const format = useFormat();
   const { bot, id, title, status } = row;
   const draft = row.group === "needs" && row.request?.kind === "draft" ? row.request : null;
+  const pendingCount = row.group === "needs" && row.request && (row.request.kind === "inline" || row.request.kind === "linked") ? row.request.count : undefined;
   const target = threadTarget(id);
   const route = new URLSearchParams({ bot: botReferenceKey(bot), ...(draft ? {} : { thread: target.threadId }) });
   if (target.environmentId) route.set("environment", target.environmentId);
@@ -169,7 +170,9 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
         <RowDetail name={bot.name} place={place} timing={draft ? t(DRAFT_KEY[draft.state]) : runTiming(row, now, t, format)} />
       </span>
       <StatusColumn status={status}>
-        <RunAge row={row} now={now} />
+        {pendingCount && pendingCount > 1
+          ? <span data-work-pending-count={pendingCount} className="tabular-nums text-muted">{t("nav.workWaitingCount", { count: pendingCount })}</span>
+          : <RunAge row={row} now={now} />}
       </StatusColumn>
     </a>
     {row.group === "needs" && row.request && !draft && (row.request.kind === "inline"

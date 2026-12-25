@@ -4,7 +4,7 @@ Threebot runs on your own computer and keeps your Bots, chats, files and Vault t
 
 ## Usage stats
 
-**Off by default.** Threebot asks once: new installs on the last step of setup (the switch starts off), and other installs with a small card at the foot of the Bot list after a Bot first answers (**Share**, or × for no). Both places include an inline **Preview payload** toggle so you can inspect the exact JSON before opting in. Change it any time in **Settings → General → Privacy**, which also shows the exact JSON of the next ping (**See what's sent**) and when the last one went out.
+**Off by default.** Threebot asks once, with a small card at the foot of the Bot list once a Bot first answers or you add a routine of your own (**Share**, or × for no). It has an inline **Preview payload** toggle so you can inspect the exact JSON before opting in, and its **Details** dialog links the live public charts. Change it any time in **Settings → General → Privacy**, which also shows the exact JSON of the next ping (**See what's sent**) and when the last one went out.
 
 **Forced off** when the computer running Threebot sets `DO_NOT_TRACK=1` or `THREEBOT_TELEMETRY=0`, whatever the setting says.
 
@@ -58,6 +58,14 @@ To `https://stats.swk.tools`, a small collector in this repository ([`telemetry/
 ### What is published
 
 [threebot.dev/stats/](https://threebot.dev/stats/) shows aggregates built from the pings, refreshed every 4 hours (the same numbers are at `https://threebot.dev/stats/data.json`): per UTC day, tokens, output tokens and turns summed per AI lab (Anthropic, OpenAI, Google, Z.ai, DeepSeek, and xAI with every other model), and the share of installs on each operating system and CPU architecture, as percentages. It never shows install IDs, install counts, model ids or versions. Only complete UTC days are published, and a day that fewer than 3 installs reported usage for is left out. Within a published day, a lab's sum can come from a single install, but it never says which one, and no model id or version is shown.
+
+## My Browser (Labs, opt-in)
+
+**Off by default.** Nothing here runs until **Settings → Labs → My Browser** is turned on, a browser extension is paired, and a Bot is explicitly allowed in that Bot's details.
+
+- **Where page content goes:** the text, addresses and titles of the pages a Bot reads in your browser, and the pictures it takes of them, travel from the extension to **your own Threebot** and, from there, to **the AI provider that Bot uses**, under that provider's terms. Nothing goes to the Threebot project.
+- **What is kept:** Threebot keeps the paired browsers, their allowed Bots, your blocked sites (in `.botapp/browser-devices.json`, `0600`, excluded from node sync) and an audit line per action (host and metadata only — never paths, queries, titles, typed values, or tokens).
+- **Cloudflare Access caveat:** MV3 extension service workers do not carry Cloudflare Access session cookies on WebSocket upgrades, so remote setups behind Cloudflare Access need a bypass or service-token rule for `/api/browser-bridge/ws` (Tailscale and direct HTTPS work without it).
 
 ## Site and MCP server icons
 

@@ -457,6 +457,7 @@ test("remote file upload, reloaded thumbnail and delivery stay on the selected m
     remote.call = runtime.t3.call;
     remote.dispatch = runtime.t3.dispatch;
     runtime.t3.call = runtime.t3.dispatch = () => { throw new Error("used local transport"); };
+    runtime.useApp.setState({ machines: [{ environmentId: "nas/one", route: "direct" }] });
   }
   connectRemote();
   const key = runtime.threadKey({ environmentId: "nas/one", threadId: "remote:chat" });

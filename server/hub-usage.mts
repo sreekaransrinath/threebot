@@ -2,6 +2,7 @@
 // `usageLimitSources`. Reading that stream (opt-in, no extra provider poll) is how the usage
 // dashboard learns about hub accounts, which never appear in `providers[]`.
 import { createHash } from "node:crypto";
+import { isProviderConfig } from "../shared/usage.mts";
 import { firstStreamValue } from "./t3-adapter.mts";
 import type { T3Client } from "./t3rpc.mts";
 
@@ -137,9 +138,10 @@ export async function readConfigWithHubLimits(
   const withHubRows = (config: Record<string, unknown>, sources: readonly unknown[]) => {
     // The raw sources carry account ids and hub error text; only the mapped rows go on.
     const { usageLimitSources: _sources, ...rest } = config;
-    const providers = Array.isArray(config.providers) ? config.providers : [];
+    // A snapshot with no provider list is a bad answer: giving it one here would make a failed read look good.
+    if (!isProviderConfig(rest)) return rest;
     const rows = hubAccountRows(sources, options.onSourceFailed);
-    return { ...rest, providers: rows.length ? [...providers, ...rows] : providers };
+    return { ...rest, providers: [...rest.providers, ...rows] };
   };
 
   try {

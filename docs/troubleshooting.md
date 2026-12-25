@@ -204,7 +204,7 @@ For gateway HTTP 502 errors between machines, node join codes and private vs. re
 2. Open **Settings → Notifications**:
    - Check **Permission** (`granted`), **Subscription** (`active`), and **Subscribed devices** count.
    - Click **Send test notification** and read the exact error returned if it fails.
-3. **Apple Push rejects localhost contact:** Set `APP_URL=https://<your-host>` or `VAPID_SUBJECT=mailto:you@example.com` in `~/.threebot/.env` and restart.
+3. **Push contact:** Apple rejects pushes signed with a localhost contact. With nothing set, an install that has only been opened at a local address such as `http://localhost` signs them as `https://threebot.dev`. To name your own contact, set `APP_URL=https://<your-host>` or `VAPID_SUBJECT=mailto:you@example.com` in `~/.threebot/.env` and restart.
 4. **Reset a broken subscription:** Toggle **Push notifications** **Off**, wait a second (the gateway deletes the stale endpoint), then toggle **On** again.
 5. **No alert for a specific Bot or routine:**
    - Check **Bot Details → Notifications** is enabled.

@@ -7,6 +7,7 @@ import type { Settings } from "../lib/types";
 import { openDialog, saveSettings, toast, useApp } from "../store";
 import { AppsPane } from "./AppsPane";
 import { MachinesPane } from "./MachinesPane";
+import { MyBrowserSettings } from "./MyBrowser";
 import { UpdatesPane } from "./RemoteAccess";
 import { useUpdateNotice } from "./updates";
 import { RemoteAccessPane } from "./RemoteAccessPane";
@@ -14,6 +15,7 @@ import { Group, SettingsLoading } from "./SettingsParts";
 import { SkillsView } from "./SkillsView";
 import { UsagePanel } from "./UsagePanel";
 import { useUsageLowestRemaining } from "./useUsagePeak";
+import { ChatLimitsSetting } from "./ChatLimitsSetting";
 import { lowestUsageDetailTitle, percentLeftText } from "../lib/usageLabels";
 import { VaultPane } from "./Vault";
 import { ProviderUsageLimits } from "./ProviderUsageLimits";
@@ -158,7 +160,7 @@ export function SettingsDialog() {
                 {pane === "models" && <><Group><ModelRows s={settings} /></Group><div className="mt-4 empty:hidden"><ProviderUsageLimits /></div></>}
                 {pane === "bots" && <BotsPane />}
                 {pane === "skills" && <SkillsView mode="overview" />}
-                {pane === "machines" && <><ThisComputer s={settings} /><MachinesPane save={save} /></>}
+                {pane === "machines" && <><ThisComputer s={settings} />{settings.beta?.myBrowser === true && <MyBrowserSettings />}<MachinesPane save={save} /></>}
                 {pane === "apps" && <AppsPane />}
                 {pane === "permissions" && <PermissionsPane s={settings} />}
                 {pane === "notifications" && <NotificationsPane />}
@@ -166,7 +168,7 @@ export function SettingsDialog() {
                 {pane === "access" && <RemoteAccessPane />}
                 {pane === "updates" && <UpdatesPane t3={<T3Version />} />}
                 {pane === "beta" && <BetaPane s={settings} />}
-                {pane === "usage" && <UsagePanel />}
+                {pane === "usage" && <><ChatLimitsSetting /><UsagePanel /></>}
                 {pane === "appearance" && <AppearancePane s={settings} />}
               </fieldset>}
             </div>

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import type { UrlTransform } from "react-markdown";
-import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from "lucide-react";
+import { ArrowUp, ChevronLeft, ChevronRight, Download, RefreshCw, Square, Users, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
 import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./Cards";
@@ -11,7 +11,7 @@ import { DEFAULT_URL_TRANSFORM, RichMarkdown } from "./RichMarkdown";
 import { SafeMarkdownLink, threadLinkLabel } from "./SafeMarkdownLink";
 import { WorkspaceFileContext, WorkspaceMessageImage } from "./WorkspaceResource";
 import { MessageImages } from "./ImageViewer";
-import { localImagePath, workspaceLinkPath } from "../lib/workspaceLinks";
+import { localMediaPath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { parseThreadLink } from "../lib/botMessages";
 import { RoomMembers } from "./RoomMembers";
 import { IconButton, Pill, Spinner } from "./ui";
@@ -21,7 +21,8 @@ import { ComposerFileDrop } from "./ComposerFileDrop";
 import { usePendingAttachments } from "../lib/pendingAttachments";
 import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
-import { ensureRoom, loadRoom, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { ensureRoom, loadRoom, machineOf, resetRoom, sendRoomMessage, signsFiles, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { botScopedKey } from "../lib/botThreads";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { composerFocusBehavior, replaceText, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
@@ -56,14 +57,17 @@ const openNoFile = () => {};
 /**
  * One member's reply: its pictures load from that member's room thread, as they do in its own chat,
  * whether a workspace file or (by absolute path) a picture elsewhere on its machine. The copies kept
- * belong to the room, so deleting it takes them.
+ * belong to the room, so deleting it takes them. Only this machine, or one paired directly, signs files:
+ * through T3's link (or none, or before the machines are known) a reply asks for nothing, and draws the
+ * pictures this device kept, the rest as alt text.
  */
 export function RoomReplyMarkdown({ roomId, member, bots, children }: { roomId: string; member: MemberView; bots: { slug: string; name: string }[]; children: string }) {
   const workspaceRoot = useApp((s) => (s.bots[member.slug] ?? Object.values(s.historicalBots).find((bot) => bot.slug === member.slug))?.workspaceRoot ?? "");
-  const workspace = useMemo(() => (member.threadId ? { workspaceRoot, threadId: member.threadId, assetOwner: `room:${roomId}`, openFile: openNoFile } : null), [workspaceRoot, member.threadId, roomId]);
+  const signs = useApp((s) => signsFiles(member.threadId, s.machines));
+  const workspace = useMemo(() => ({ workspaceRoot, threadId: member.threadId, assetOwner: `room:${roomId}`, canSign: signs, openFile: openNoFile }), [workspaceRoot, member.threadId, roomId, signs]);
   // Only an image's source is kept as written; links are drawn by RoomLink.
   const urlTransform = useCallback<UrlTransform>((url, key, node) =>
-    key === "src" && node?.tagName === "img" && (localImagePath(url) || (workspace && workspaceLinkPath(url, workspace.workspaceRoot))) ? url : DEFAULT_URL_TRANSFORM(url, key, node), [workspace]);
+    key === "src" && node?.tagName === "img" && (localMediaPath(url) || workspaceLinkPath(url, workspace.workspaceRoot)) ? url : DEFAULT_URL_TRANSFORM(url, key, node), [workspace]);
   return <WorkspaceFileContext value={workspace}>
     <MessageImages>
       <RichMarkdown bots={bots} components={ROOM_REPLY_COMPONENTS} urlTransform={urlTransform}>{children}</RichMarkdown>
@@ -86,10 +90,9 @@ type TimelineRow =
 export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => void }) {
   const t = useT();
   useLocalCalendar();
-  const room = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
+  const rawRoom = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
   const offline = useApp((s) => s.offline);
-  // A live room index can still show replies painted from a member's saved copy: that is a copy too.
-  const stale = useApp((s) => s.selectedRoom === roomId && (s.roomStale || [...(s.roomView?.members ?? []), ...(s.roomView?.formerMembers ?? [])].some((member) => !!member.threadId && s.threadData[member.threadId]?.stale === true)));
+  const roomStale = useApp((s) => s.selectedRoom === roomId && s.roomStale);
   // Storage already answered that there is no copy: the page does not wait for the network to say so.
   const missing = useApp((s) => s.selectedRoom === roomId && s.roomMissing);
   // The gateway said the room is gone; its copy is not a way back in.
@@ -98,6 +101,19 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   const threadData = useApp((s) => s.threadData);
   const threads = useApp((s) => s.threads);
   const bots = useApp((s) => s.bots);
+  const historicalBots = useApp((s) => s.historicalBots);
+  const machines = useApp((s) => s.machines);
+  // Keep wire IDs in the room and its saved copy. All room consumers use the same
+  // store keys, including after a Bot moves or machine discovery identifies this host.
+  const room = useMemo(() => {
+    if (!rawRoom) return null;
+    const scope = (member: MemberView) => {
+      if (!member.threadId) return member;
+      const bot = bots[member.slug] ?? Object.values(historicalBots).find((candidate) => candidate.slug === member.slug);
+      return bot ? { ...member, threadId: botScopedKey(bot, member.threadId) } : member;
+    };
+    return { ...rawRoom, members: rawRoom.members.map(scope), formerMembers: (rawRoom.formerMembers ?? []).map(scope) };
+  }, [rawRoom, bots, historicalBots, machines]);
   const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [roomId]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -116,9 +132,15 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
 
   /** Current members plus the ones that left: their threads still hold the room's history. */
   const historyMembers = useMemo(() => (room ? [...room.members, ...(room.formerMembers ?? [])] : []), [room]);
+  // A live room index can still show replies painted from a member's saved copy.
+  const stale = roomStale || historyMembers.some((member) => !!member.threadId && threadData[member.threadId]?.stale === true);
 
   // The same subscription Chat uses: watchThread feeds threadData for every member thread.
-  const threadKey = historyMembers.flatMap((member) => (member.threadId ? [member.threadId] : [])).join("|");
+  const threadKey = historyMembers.flatMap(({ threadId }) => {
+    if (!threadId) return [];
+    const route = machineOf(threadId, machines)?.route;
+    return route === "linked" || route === "none" ? [] : [threadId];
+  }).join("|");
   useEffect(() => {
     const unsubs = (threadKey ? threadKey.split("|") : []).map((threadId) => watchThread(threadId, false));
     return () => { for (const unsubscribe of unsubs) unsubscribe(); };
@@ -297,6 +319,26 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             <span className="chat-status block truncate text-[11px] text-muted">{offline ? (stale ? t("chat.status.offlineSavedCopy") : t("common.offline")) : stale ? t("chat.status.savedCopy") : t("rooms.summaryLine", { members: t("nav.roomMemberCount", { count: room.members.length }), mode: modeLabel })}</span>
           </span>
         </button>
+        <div className="chat-header-actions pointer-events-auto absolute right-2 flex items-center">
+          <IconButton
+            className="chat-actions"
+            title={t("rooms.exportMarkdown")}
+            aria-label={t("rooms.exportMarkdown")}
+            onClick={() => {
+              void import("../lib/conversationMarkdown").then(({ downloadConversationMarkdown }) => {
+                downloadConversationMarkdown({
+                  kind: "Room",
+                  title: room.name,
+                  messages: timeline.flatMap((row) => row.kind === "user"
+                    ? [{ sender: "You", at: row.turn.at, text: row.turn.text }]
+                    : row.kind === "reply" ? [{ sender: row.reply.member.name, at: row.at, text: row.reply.text }] : []),
+                });
+              }).catch(() => {});
+            }}
+          >
+            <Download size={16} />
+          </IconButton>
+        </div>
       </header>
 
       <div
@@ -458,6 +500,10 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   );
 }
 
+/** Sends still on their way, by room: a composer that was left and reopened must not offer the same message again. */
+type RoomSend = { text: string; files: string[]; done: Promise<string | null> };
+const roomSends = new Map<string, RoomSend>();
+
 function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, running, stopping, onStop }: {
   roomId: string;
   members: MemberView[];
@@ -479,8 +525,12 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
   const attachments = usePendingAttachments(initialDraft.attachments);
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
   const [focused, setFocused] = useState(false);
-  const [sending, setSending] = useState(false);
-  const sendPending = useRef(false);
+  const [adoptedSend] = useState<{ roomId: string; send: RoomSend } | null>(() => {
+    const active = roomSends.get(roomId);
+    return active ? { roomId, send: active } : null;
+  });
+  const [sending, setSending] = useState(() => adoptedSend !== null);
+  const sendPending = useRef(sending);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState("");
@@ -531,6 +581,29 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
   useEffect(() => {
     focus.onEntry(ta.current, { blocked: true });
   }, [focus, roomId]);
+
+  // Take over a send started before this composer was mounted, once it lands.
+  useEffect(() => {
+    const send = (adoptedSend?.roomId === roomId ? adoptedSend.send : undefined) ?? roomSends.get(roomId);
+    if (!send) {
+      sendPending.current = false;
+      setSending(false);
+      return;
+    }
+    sendPending.current = true;
+    setSending(true);
+    let current = true;
+    void send.done.then((failure) => {
+      if (!current) return;
+      sendPending.current = false;
+      setSending(false);
+      if (failure !== null) { setError(failure); return; }
+      setText((value) => value === send.text ? "" : value);
+      for (const id of send.files) attachments.remove(id);
+    });
+    return () => { current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomId]);
 
   const removeMention = (token: string) => {
     const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -599,6 +672,10 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
     sendPending.current = true;
     setSending(true);
     setError("");
+    let settle!: (failure: string | null) => void;
+    const send: RoomSend = { text, files: attachments.ready.map((file) => file.id), done: new Promise((resolve) => { settle = resolve; }) };
+    roomSends.set(roomId, send);
+    let failure: string | null = null;
     try {
       await sendRoomMessage(roomId, trimmed, mentions, null, attachments.ready);
       // Only acknowledge the submitted selection. The user can keep writing while we wait.
@@ -614,8 +691,11 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
       dismissed.current = null;
       requestAnimationFrame(() => ta.current?.focus({ preventScroll: true }));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("rooms.composer.sendError"));
+      failure = cause instanceof Error ? cause.message : t("rooms.composer.sendError");
+      setError(failure);
     } finally {
+      roomSends.delete(roomId);
+      settle(failure);
       sendPending.current = false;
       setSending(false);
     }

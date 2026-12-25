@@ -5,6 +5,7 @@ import http from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { isAvatarColor } from "../shared/avatar-color.mts";
 import { normalizeIosStatusBarStyle } from "../shared/ios-status-bar.mts";
@@ -32,7 +33,7 @@ import { withFileLock } from "./file-lock.mts";
 import { writeInside } from "./fs-safe.mts";
 import { createGatewayAuth, isHttps } from "./gateway-auth.mts";
 import { createGatewayCluster, createGatewayNodeSync } from "./gateway-cluster.mts";
-import { createStaticServer, errorBody, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, writeJson } from "./gateway-http.mts";
+import { createStaticServer, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, sendRequestError, writeJson } from "./gateway-http.mts";
 import { createGatewayMcpServices, createGatewayMonitors } from "./gateway-services.mts";
 import { createFeedbackService, createFeedbackTools } from "./github-feedback.mts";
 import { createShippedIssuesSource } from "./shipped-issues.mts";
@@ -40,6 +41,7 @@ import { agentLabel, safeFileName, validateSkillFiles } from "./importers.mts";
 import { INSTRUCTION_LIMITS, sanitizeInstructions, saveInstructions } from "./instructions.mts";
 import { pairedRoutesFile, readRoutes } from "./machines.mts";
 import { readConfigWithHubLimits, HUB_SOURCE_FAILED_NOTE } from "./hub-usage.mts";
+import { createOpencodeLimitsReader, mergeOpencodeLimits } from "./opencode-usage.mts";
 import { createMcpIcons } from "./mcp-icons.mts";
 import { createMcpServers } from "./mcp-servers.mts";
 import { aliasLocalEnvironment } from "./t3-project-settings.mts";
@@ -48,7 +50,9 @@ import { listMemoryNotes, readMemoryFiles, readMemoryNote } from "./memory.mts";
 import { commitProposalToMemory, createMemoryGuardRoutes, createPendingMemoryStore } from "./memory-guard.mts";
 import { memoryTidyPrompt, setMemoryTidy } from "./memory-tidy.mts";
 import { createPreviewBroker } from "./preview-broker.mts";
-import { createProfileT3Guard, isLocalProfileRequest } from "./profiles.mts";
+import { createProfileT3Guard, isLocalProfileRequest, readProfileStartupToken, readProfiles } from "./profiles.mts";
+import { setGlobalDispatcher } from "undici";
+import { createVerifiedT3Agent, createVerifiedT3Dispatcher } from "./verified-t3-connection.mts";
 import { createProjects } from "./projects.mts";
 import { createProjectRoutes } from "./projects-routes.mts";
 import { startProvisioner } from "./provisioner.mts";
@@ -100,7 +104,7 @@ import { createUsageDashboardRoutes } from "./routes/usage-dashboard.mts";
 import { createVaultRoutes } from "./routes/vault.mts";
 import { createVoiceRoutes } from "./routes/voice.mts";
 import { createWebhookRoutes } from "./routes/webhooks.mts";
-import { sandboxConfig } from "./sandbox.mts";
+import { sandboxWarning } from "./sandbox.mts";
 import { createGatewaySecretMasker, createServerRevealStore } from "./secret-mask.mts";
 import { createSiteIcons } from "./site-icons.mts";
 import { createT3Adapter } from "./t3-adapter.mts";
@@ -112,9 +116,14 @@ import { createSharedT3Client, T3Client } from "./t3rpc.mts";
 import { createThreadLinkResolver } from "./thread-link.mts";
 import { createThreadMeta, createThreadPreviews } from "./thread-meta.mts";
 import { withTimeout } from "./timeout.mts";
+import { createUsageLimitsExtraTools } from "./usage-limits-mcp.mts";
 import { createVault } from "./vault.mts";
 import { startLogRotation } from "./log-rotate.mts";
 import { handleMcpHttp } from "./vault-mcp.mts";
+import { BROWSER_WS_PATH } from "../shared/browser-protocol.mts";
+import { createBrowserBridge, createSelfPolicy, browserToolsAllowed } from "./browser-bridge.mts";
+import { createBrowserTools } from "./browser-mcp.mts";
+import { createBrowserBridgeRoutes } from "./routes/browser-bridge.mts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const resolveThreadLink = createThreadLinkResolver();
@@ -145,11 +154,24 @@ function listenerFromParent() {
       process.send?.({ type: "threebot:listener!" });
       resolve(listener);
     };
-    const onGone = () => process.exit(0);
+    const onGone = () => exitSafelyOnDisconnect();
     process.on("message", onMessage);
     process.once("disconnect", onGone);
     process.send!({ type: "threebot:listener?" });
   });
+}
+
+function exitSafelyOnDisconnect() {
+  if (process.platform === "win32") {
+    // Let libuv finish closing the IPC channel before exiting; forcing process.exit()
+    // synchronously inside "disconnect" can abort the process on Windows. Keep the
+    // short timer ref'd during top-level startup so Node doesn't drain with an
+    // unsettled top-level await warning before process.exit(0) runs.
+    process.exitCode = 0;
+    setTimeout(() => process.exit(0), 100);
+    return;
+  }
+  process.exit(0);
 }
 
 const anyPort = process.env.THREEBOT_LISTENER === "parent"
@@ -162,7 +184,12 @@ if (anyPort) cfg.port = (anyPort.address() as AddressInfo).port;
 
 const profileId = process.env.THREEBOT_PROFILE_ID ?? "personal";
 const secondaryProfile = profileId !== "personal";
-let onProfileDisconnect: () => void = () => process.exit(0);
+let disconnectedEarly = false;
+let deferDisconnectExit = false;
+let onProfileDisconnect: () => void = () => {
+  disconnectedEarly = true;
+  if (!deferDisconnectExit) exitSafelyOnDisconnect();
+};
 if (secondaryProfile) {
   if (!process.connected) process.exit(0);
   process.once("disconnect", () => onProfileDisconnect());
@@ -172,13 +199,55 @@ const profileRootPort = secondaryProfile ? Number(process.env.THREEBOT_PROFILE_R
 const checkProfileT3 = secondaryProfile
   ? createProfileT3Guard(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
   : undefined;
+// checkProfileT3 answers with a clear 409 or 503, but a check and the request after it are separate
+// connections. So in a profile's gateway every connection to its T3 Code, for fetch and Node's WebSocket
+// (the global dispatcher) and for the `ws` proxies (profileT3Agent), first proves on that same socket that
+// it reaches this profile's environment; its token never goes to a server that took the address since.
+const profileT3Agent = secondaryProfile
+  ? createVerifiedT3Agent(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
+  : undefined;
+const profileT3Dispatcher = secondaryProfile
+  ? createVerifiedT3Dispatcher(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
+  : undefined;
+if (profileT3Dispatcher) setGlobalDispatcher(profileT3Dispatcher);
 
 const executorConfig = executorConfiguration();
 cfg.botMcpUrl = (process.env.BOT_MCP_URL ?? `http://127.0.0.1:${cfg.port}/mcp/bot`).replace(/\/$/, "");
 const tokenPath = process.env.T3_TOKEN_FILE
   ?? (existsSync(path.join(dataRoot, "t3-token")) ? path.join(dataRoot, "t3-token") : path.join(here, ".t3-token"));
 const setupTokenFile = process.env.T3_TOKEN_FILE ?? path.join(dataRoot, "t3-token");
-let localToken = (process.env.T3_TOKEN ?? readIfExists(tokenPath) ?? "").trim();
+let localToken = secondaryProfile
+  ? (process.env.T3_TOKEN ?? "").trim()
+  : (process.env.T3_TOKEN ?? readIfExists(tokenPath) ?? "").trim();
+if (secondaryProfile && !localToken) {
+  // Validate the profile's URL and environmentId against profiles.json under the store lock and read its
+  // matching token atomically, so a concurrent URL+token edit never starts a child with mismatched credentials.
+  // Defer disconnect exit until the lock's finally releases the marker and closes SQLite cleanly.
+  deferDisconnectExit = true;
+  let startupToken: string | null;
+  try {
+    startupToken = await readProfileStartupToken(
+      profileRoot,
+      profileRootPort,
+      profileId,
+      cfg.t3Url,
+      process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "",
+    );
+  } finally {
+    deferDisconnectExit = false;
+  }
+  if (disconnectedEarly || startupToken === null) {
+    anyPort?.close();
+    profileT3Agent?.destroy();
+    void profileT3Dispatcher?.destroy().catch(() => {});
+    if (disconnectedEarly) {
+      exitSafelyOnDisconnect();
+      await new Promise<never>(() => {});
+    }
+    process.exit(0);
+  }
+  localToken = startupToken;
+}
 
 const appDir = path.join(cfg.botsRoot, ".botapp");
 const routeFiles = [process.env.T3_ENVIRONMENTS_FILE, pairedRoutesFile(appDir)].filter((file): file is string => Boolean(file));
@@ -220,7 +289,7 @@ const connectLocalT3 = createSharedT3Client(() => new T3Client({
 }));
 async function t3rpc() { requireLocalT3(); return connectLocalT3(); }
 const projectsClient = new T3Client({ baseUrl: cfg.t3Url, token: localToken, beforeRequest: checkProfileT3 });
-const localTarget = { baseUrl: cfg.t3Url, get token() { return localToken; } };
+const localTarget = { baseUrl: cfg.t3Url, get token() { return localToken; }, ...(profileT3Agent ? { agent: profileT3Agent } : {}) };
 const environmentRouter = createEnvironmentRouter({ local: localTarget, localId: localEnvironmentId, file: routeFiles });
 async function resolveEnvironment(environmentId: string | null | undefined) {
   if (!environmentId || environmentId === localIdentity?.id) {
@@ -285,47 +354,77 @@ db.migrateFromJson(appDir);
 const recordAudit = (entry: AuditInput) => {
   try { db.recordAudit(entry); } catch (error) { console.error("audit log", (error as Error).message); }
 };
-const sandbox = sandboxConfig();
+const sandboxIgnored = sandboxWarning();
+if (sandboxIgnored) console.warn(sandboxIgnored);
 const projectsFile = path.join(appDir, "projects.json");
 
+let lastKnownLocalEnvId: string | null = null;
 const { nodeSync, syncAfter } = createGatewayNodeSync({
   botsRoot: cfg.botsRoot, appDir, vaultFile: cfg.vaultFile, vaultKeyFile: cfg.vaultKeyFile, sessionSecretFile: auth.secretPath,
+  localEnvironmentId: remoteOnly ? undefined : async () => {
+    const id = await localEnvironmentId().catch(() => null);
+    if (id && id !== "local") lastKnownLocalEnvId = id;
+    return id ?? lastKnownLocalEnvId;
+  },
+  configuredRoutes,
   onJoined: async () => { await auth.reloadSessionSecret(); await vault.reload(); void secretMasker?.refresh().catch(() => {}); },
   beforeManifest: () => Promise.all([rooms.flushSnapshot(), projects.flushSnapshot()]),
   applyFile: async (rel, write) => {
     if (rel === ".botapp/projects.json") return projects.reload(write);
     if (rel === ".botapp/rooms.json") { const applied = await rooms.reload(write); if (applied) events.emit("rooms"); return applied; }
+    if (rel === ".botapp/main-bot.json" || rel.endsWith("/.bot/bot.json")) {
+      return botWorkspace.mainBots.applyExternal(write);
+    }
     // A canonical or shared skill file lands under the lock a projection takes, so a sync on this machine never
-    // reads it half written. The lock is released before projecting: `syncBotSkills` takes that very same one.
+    // reads it half written. Projection runs in `onApplied` once node-sync's file lock is released and the whole
+    // sync batch (including `main-bot.json` and `bot.json`) has settled, so mid-sync `reconcile()` never races.
     const isSharedSkill = rel.startsWith(".botapp/skills/");
     const skillSlug = rel.includes("/.bot/skills/") ? rel.split("/")[0] : null;
-    const skillBot = skillSlug ? await botWorkspace.getBot(skillSlug).catch(() => null) : null;
     const applied = isSharedSkill
       ? await withFileLock(sharedSkillsLock(appDir), write)
       : skillSlug
-        ? await withFileLock(skillsLock(skillBot?.workspaceRoot ?? path.join(cfg.botsRoot, skillSlug)), write)
+        ? await withFileLock(skillsLock(path.join(cfg.botsRoot, skillSlug)), write)
         : await write();
     if (!applied) return false;
     if (rel === "vault.enc") { await vault.reload().catch(() => {}); void secretMasker?.refresh().catch(() => {}); }
-    if (rel.endsWith("bot.json") || rel.endsWith("AGENTS.md") || rel.includes("/memory/")) events.emit("bots", { action: "synced" });
-    // A canonical skill that arrived from a peer is projected on this machine too: the manifest never travels,
-    // so each node writes its own copies. Both a pulled file and `PUT /api/cluster/file` land here.
-    if (skillBot) await projectBotSkills(skillBot).catch((error) => console.error(`skills: projecting ${skillBot.slug}'s synced skills failed`, error));
     return true;
   },
-  // A shared-library file or Bot metadata that arrived from a peer re-projects only the affected Bots. This runs
-  // after node-sync has released its file lock, so `syncBotSkills` (shared lock → skills lock) cannot deadlock it.
+  // Runs after node-sync has released its file lock and (for syncWithPeer) after the full pull batch has landed.
+  // Uses `rosterBots()` (read-only load without mutating `reconcile()`) so individual `PUT /api/cluster/file`
+  // deliveries of `bot.json` + `main-bot.json` cannot prematurely unhide a demoted main bot between requests.
   onApplied: async (paths) => {
+    const botMetaChanged = paths.some((rel) => rel === ".botapp/main-bot.json" || rel.endsWith("/.bot/bot.json"));
+    if (botMetaChanged) botWorkspace.mainBots.invalidate();
+    const shouldEmitBots = botMetaChanged || paths.some((rel) =>
+      rel.endsWith("/AGENTS.md")
+      || rel.includes("/memory/")
+      || rel.includes("/.bot/avatar-images/"),
+    );
+    if (shouldEmitBots) events.emit("bots", { action: "synced" });
     const sharedSlugs = new Set(paths.flatMap((rel) => rel.startsWith(".botapp/skills/") ? [rel.slice(".botapp/skills/".length).split("/")[0]] : []));
-    const botSlugs = new Set(paths.flatMap((rel) => rel.endsWith("/.bot/bot.json") ? [rel.split("/")[0]] : []));
+    const botSlugs = new Set(paths.flatMap((rel) => (rel.endsWith("/.bot/bot.json") || rel.includes("/.bot/skills/")) ? [rel.split("/")[0]] : []));
+    const agentsSlugs = new Set(paths.flatMap((rel) => (rel.endsWith("/AGENTS.md") || rel.endsWith("/.bot/bot.json")) ? [rel.split("/")[0]] : []));
+    if (sharedSlugs.size === 0 && botSlugs.size === 0 && agentsSlugs.size === 0) return;
+    const bots = await botWorkspace.rosterBots().catch(() => []);
+    if (agentsSlugs.size > 0) {
+      const settings = await settingsStore.settingsOrDefaults().catch(() => null);
+      if (settings) {
+        for (const bot of bots) {
+          if (!agentsSlugs.has(bot.slug)) continue;
+          await botWorkspace.writeAgentsMd(bot, settings).catch((error) => console.error(`agents: refreshing ${bot.slug}'s synced AGENTS.md failed`, error));
+        }
+      }
+    }
     if (sharedSlugs.size === 0 && botSlugs.size === 0) return;
-    for (const bot of await botWorkspace.listBots().catch(() => [])) {
+    for (const bot of bots) {
       const usesChangedShared = sharedSlugs.size > 0 && sanitizeSharedSkills(bot.sharedSkills).some((slug) => sharedSlugs.has(slug));
       if (!usesChangedShared && !botSlugs.has(bot.slug)) continue;
-      await projectBotSkills(bot).catch((error) => console.error(`skills: projecting ${bot.slug}'s shared skills failed`, error));
+      await projectBotSkills(bot).catch((error) => console.error(`skills: projecting ${bot.slug}'s synced skills failed`, error));
     }
   },
 });
+// Eagerly persist local T3 environmentId into cluster.json at startup so subsequent T3 outages still know `selfId`.
+if (!remoteOnly) void nodeSync.selfEnvironmentId().catch(() => {});
 
 const vaultStore = createVault({ file: cfg.vaultFile, keyFile: cfg.vaultKeyFile });
 const wrapVaultWrite = <Args extends unknown[], Result>(fn: (...args: Args) => Promise<Result>) =>
@@ -334,6 +433,8 @@ const vault = {
   ...vaultStore,
   create: wrapVaultWrite(vaultStore.create), update: wrapVaultWrite(vaultStore.update),
   remove: wrapVaultWrite(vaultStore.remove), importItems: wrapVaultWrite(vaultStore.importItems), saveLogin: wrapVaultWrite(vaultStore.saveLogin),
+  generateLogin: wrapVaultWrite(vaultStore.generateLogin), commitPull: wrapVaultWrite(vaultStore.commitPull),
+  setApple: syncAfter(vaultStore.setApple), clearApple: syncAfter(vaultStore.clearApple),
 };
 
 const revealStore = createServerRevealStore();
@@ -386,10 +487,43 @@ const routineHandoffs = createRoutineHandoffStore({
   dir: path.join(openTasksDir, "routine-handoffs"), log: (line) => console.log(line), onChange: () => events.emit("routine-handoffs"),
 });
 
+// ---------- My Browser (Labs) ----------
+// Before the Bot workspace, which asks it who has the tools; what it needs from later on it reads when used.
+async function browserLabOn(): Promise<boolean> {
+  try { return (await settingsStore.getSettings()).beta.myBrowser; } catch { return false; }
+}
+const otherProfiles = () => {
+  try { return readProfiles(profileRoot, profileRootPort); } catch { return []; }
+};
+const browserBridge = createBrowserBridge({
+  file: path.join(appDir, "browser-devices.json"), labOn: browserLabOn, recordAudit,
+  onChange: () => events.emit("browser", { action: "changed" }),
+  self: createSelfPolicy({
+    urls: () => [appUrl, cfg.t3Url, ...auth.originPolicy.allowed, ...otherProfiles().map((profile) => profile.t3Url)],
+    ports: () => {
+      const address = server.address();
+      const t3Ports = [cfg.t3Url, ...otherProfiles().map((profile) => profile.t3Url)].map((url) => Number(URL.parse(url)?.port));
+      return [...t3Ports, cfg.port, typeof address === "object" && address ? address.port : 0, auth.exposure.tailnetPort,
+        profileRootPort, ...otherProfiles().map((profile) => profile.port), 3773];
+    },
+    remote: async () => {
+      const { tailscale, tunnel } = await auth.remoteAccess.status();
+      return {
+        urls: [tailscale.url, tailscale.service.url, tunnel.url].filter((url): url is string => Boolean(url)),
+        names: tailscale.dnsName ? [tailscale.dnsName] : [],
+      };
+    },
+  }),
+});
 let provisioner: ReturnType<typeof startProvisioner> | null = null;
 const botWorkspace = createBotWorkspace({
   here, dataRoot, botsRoot: cfg.botsRoot, appDir, port: cfg.port, botMcpUrl: cfg.botMcpUrl, botMcpToken,
   vaultKeyFile: cfg.vaultKeyFile, openTasksDir, forgetRoutineHandoffs: routineHandoffs.forgetBot, db, events, executorConfig, executorLabOn, environmentPool, projectsClient,
+  browserAllowed: (slug) => browserToolsAllowed(
+    () => settingsStore.getSettings(),
+    () => browserBridge.botAllowed({ slug, instance: botWorkspace.openTasksInstanceId(slug) }),
+  ),
+  onBrowserTools: () => events.emit("browser", { action: "changed" }),
   fileSnapshots, mcpTokenBroker, requireLocalT3, localEnvironmentId,
   shellThreads: (omitIdleSubagents, environmentId) => botEnvs.shellThreads(omitIdleSubagents, environmentId, { fresh: true }),
   listMachines: (opts) => cluster.machines.list(opts),
@@ -436,9 +570,14 @@ monitors.startTimers();
 
 const threadPreviews = createThreadPreviews({
   projection: botEnvs.previewProjection,
+  localEnvironmentId,
   nameFor: async () => {
-    const names = new Map((await botWorkspace.listBots()).map((bot) => [bot.mainThreadId, bot.name]));
-    return (threadId) => names.get(threadId) ?? null;
+    // By machine and thread: a bare thread id names a Bot only on the machine it runs on (#555). The id
+    // this machine last confirmed stands in while a probe fails.
+    const local = (await localEnvironmentId().catch(() => null)) ?? localIdentity?.id ?? null;
+    const machine = (env: string | null | undefined) => !env || env === "local" || env === local ? "local" : env;
+    const names = new Map((await botWorkspace.listBots()).map((bot) => [`${machine(bot.activeEnvironmentId ?? bot.environmentId)}\n${bot.mainThreadId}`, bot.name]));
+    return (threadId, environmentId) => names.get(`${machine(environmentId)}\n${threadId}`) ?? null;
   },
 });
 
@@ -475,20 +614,52 @@ const actions = createReviewedActions({
 });
 const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 
+// Provider limits, read by the Usage dashboard and the Bots' usage_limits tool.
+// One quiet line per ten minutes: a broken hub must not fill the log on every read.
+let hubSourceNoteAt = 0;
+const noteHubSourceFailure = () => {
+  if (Date.now() - hubSourceNoteAt < 10 * 60_000) return;
+  hubSourceNoteAt = Date.now();
+  console.log(HUB_SOURCE_FAILED_NOTE);
+};
+// New T3 versions expose live windows separately. Config also carries provider
+// metadata and is the source of limits on versions without that RPC.
+const readProviderUsageLimits = async () => remoteOnly || !localToken ? null : t3Ext.usageLimits();
+// OpenCode Go's allowance comes from the local OpenCode server, cached; null when it can't answer.
+const readOpencodeLimits = createOpencodeLimitsReader();
+// Config plus T3's own hub account limits (read from the opt-in config stream, never polled here)
+// and OpenCode Go's allowance (its own server, cached and bounded, never allowed to fail either reader).
+const readProviderConfig = async () => {
+  if (remoteOnly || !localToken) return null;
+  const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
+  // In parallel and bounded: the OpenCode read must never eat the caller's timeout for the config.
+  const [config, opencodeRow] = await Promise.all([
+    readConfigWithHubLimits(client, { onSourceFailed: noteHubSourceFailure }),
+    readOpencodeLimits().catch(() => null),
+  ]);
+  return mergeOpencodeLimits(config, opencodeRow);
+};
+const usageTimeZone = async () => (await settingsStore.settingsOrDefaults()).timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
+const usageLimitsTools = createUsageLimitsExtraTools({
+  readProviderUsageLimits, readProviderConfig, maskText: secretMasker.maskText, getTimeZone: usageTimeZone, log: (line) => console.log(line),
+});
+
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
   appDir, openTasksDir, routineHandoffs, environmentPool, localEnvironmentId,
   listRoutines: () => botEnvs.usageRoutines("local", { timeoutMs: 5_000 }),
   routineRecords: () => routinePrefs.all(),
   knownSecret: (text) => secretMasker.maskText(text) !== text,
   appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
-  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools, draftTools: reviewTools(actions), recordAudit,
+  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools, draftTools: reviewTools(actions), usageLimitsTools, recordAudit,
 });
 
 const iosStatusBarStyle = async () => normalizeIosStatusBarStyle((await settingsStore.settingsOrDefaults()).iosStatusBarStyle);
+// The build of the version this one replaced, kept by the updater, for pages still on its shell.
+const previousStaticDir = process.env.PREVIOUS_STATIC_DIR ?? path.join(dataRoot, "runtime", "previous", "web", "dist");
 const serveStatic = createStaticServer(cfg.staticDir, {
   indexHtml: async (html) => iosStatusBarHtml(html, await iosStatusBarStyle()),
   serviceWorker: async (source) => iosStatusBarWorker(source, await iosStatusBarStyle()),
-});
+}, previousStaticDir);
 const checkOrigin = (req: http.IncomingMessage) => sameOriginRequest(req, auth.originPolicy);
 const launchDefaults = async () => {
   const settings = await settingsStore.settingsOrDefaults();
@@ -537,7 +708,9 @@ const mcpRoutes = createMcpRoutes({
   events, send, readBody, requireJson,
 });
 const profileRoutes = createProfileRoutes({
-  profileId, secondaryProfile, profileRoot, profileRootPort, dataRoot, port: cfg.port, t3Url: cfg.t3Url,
+  profileId, secondaryProfile,
+  profileEnvironmentId: secondaryProfile ? (process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "") : undefined,
+  profileRoot, profileRootPort, dataRoot, port: cfg.port, t3Url: cfg.t3Url,
   t3SecretsDir: cfg.t3SecretsDir, staticDir: cfg.staticDir, getLocalToken: () => localToken,
   getTailnetPort: () => auth.exposure.tailnetPort, profilesOn: settingsStore.profilesOn,
   profilesEnabled: async () => (await settingsStore.settingsOrDefaults()).beta.profiles,
@@ -670,33 +843,18 @@ const importRoutes = createImportRoutes({
   },
   send, readBody, requireJson,
 });
-// One quiet line per ten minutes: a broken hub must not fill the log on every cached dashboard read.
-let hubSourceNoteAt = 0;
-const noteHubSourceFailure = () => {
-  if (Date.now() - hubSourceNoteAt < 10 * 60_000) return;
-  hubSourceNoteAt = Date.now();
-  console.log(HUB_SOURCE_FAILED_NOTE);
-};
 const usageDashboardRoutes = createUsageDashboardRoutes({
   readUsageRows: (opts) => monitors.usagePass.rows(opts),
   refreshUsage: () => monitors.usagePass.refresh(),
   getLastUsagePassAt: () => monitors.usagePass.lastPassAt,
   listBots: () => botWorkspace.mainBots.list(),
-  // New T3 versions expose live windows separately. Config also carries provider
-  // metadata and is the source of limits on versions without that RPC.
-  readProviderUsageLimits: async () => remoteOnly || !localToken ? null : t3Ext.usageLimits(),
-  // Config plus T3's own hub account limits (read from the opt-in config stream, never polled here).
-  readProviderConfig: async () => {
-    if (remoteOnly || !localToken) return null;
-    const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
-    return readConfigWithHubLimits(client, { onSourceFailed: noteHubSourceFailure });
-  },
+  readProviderUsageLimits, readProviderConfig,
   readUsageSummary: async (params) => {
     if (remoteOnly || !localToken) return null;
     const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
     return withTimeout(client.call("server.getUsageSummary", params, 5_000), 5_000, "T3 timed out") as Promise<{ buckets?: unknown } | null>;
   },
-  getTimeZone: async () => (await settingsStore.settingsOrDefaults()).timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone,
+  getTimeZone: usageTimeZone,
   send,
 });
 const projectRoutes = createProjectRoutes({
@@ -705,7 +863,6 @@ const projectRoutes = createProjectRoutes({
 const gatewayRooms = createGatewayRooms({
   rooms, environmentPool, environmentForRoomPayload: botEnvs.environmentForRoomPayload,
   listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, launchDefaults,
-  freshContext: async () => (await localDescriptor().catch(() => null))?.capabilities?.freshContext === true,
   sendPush: (payload) => pushStore.send(payload), maskText: secretMasker.maskText, send, readBody, requireJson, checkOrigin,
 });
 const vaultRoutes = createVaultRoutes({ vault, send, readBody, requireJson });
@@ -847,7 +1004,7 @@ const settleBots = () => {
   void botEnvs.settleBotThreads().catch((error) => console.error("[settle]", (error as Error).message ?? error)).finally(() => { settling = false; });
 };
 const settingsRoutes = createSettingsRoutes({
-  settingsStore, auth, botsRoot: cfg.botsRoot, sandboxMode: sandbox.mode, remoteOnly,
+  settingsStore, auth, botsRoot: cfg.botsRoot, remoteOnly,
   hasLocalToken: () => Boolean(localToken),
   executorPublicUrl: async () => (executorConfig.profile?.credential && (await executorLabOn()) ? executorConfig.profile.publicUrl : null),
   executorConfigured: Boolean(executorConfig.profile),
@@ -868,7 +1025,9 @@ const createLocalProvisioner = () => startProvisioner({
   t3Url: cfg.t3Url, token: localToken, beforeRequest: checkProfileT3,
   listBots: async () => (await botWorkspace.listBots()).filter((bot) => !botWorkspace.importingSlugs.has(bot.slug)),
   saveBot: botWorkspace.saveBot, getSettings: settingsStore.settingsOrDefaults,
-  writeInstructions: botWorkspace.writeBotInstructions, localEnvironmentId,
+  writeInstructions: botWorkspace.writeBotInstructions,
+  syncAdoptedThread: botWorkspace.syncAdoptedThreadInstructions,
+  localEnvironmentId,
 });
 provisioner = !remoteOnly && localToken ? createLocalProvisioner() : null;
 
@@ -894,6 +1053,7 @@ function activateLocalT3(nextToken: string) {
   localIdentity = null;
   t3Ext.cache.clear();
   usageDashboardRoutes.clearCache();
+  usageLimitsTools.clearCache();
   settingsRoutes.clearUsageAccounts();
   secretMasker.addSecret(trimmed);
   if (!remoteOnly) { provisioner?.stop(); provisioner = createLocalProvisioner(); }
@@ -908,6 +1068,18 @@ const setupRoutes = createSetupRoutes({
   activateToken: activateLocalT3, emitEvent: (data) => events.emit("setup", data), send, getLocale: settingsStore.resolveLocale,
 });
 
+const browserBot = async (slug: string) => {
+  const bot = await botWorkspace.getBot(slug);
+  return bot ? { slug, instance: botWorkspace.openTasksInstanceId(slug), name: bot.name } : null;
+};
+const browserBridgeRoutes = createBrowserBridgeRoutes({
+  bridge: browserBridge, labOn: browserLabOn, canLogin: auth.canLogin, send, requireJson, readBody,
+  botRef: browserBot, instanceOf: botWorkspace.openTasksInstanceId, toolsState: botWorkspace.browserToolsState, syncTools: botWorkspace.syncBrowserTools,
+});
+const browserTools = createBrowserTools({ bridge: browserBridge, botRef: browserBot });
+const browserMcp = (req: http.IncomingMessage, res: http.ServerResponse) =>
+  handleMcpHttp(req, res, { tools: browserTools, resolveAuth: botWorkspace.resolveMcpAuth, readBody, requireBot: true });
+
 // ---------- HTTP server & WebSocket upgrades ----------
 const authenticatedHandlers = [
   machineRoutes.handle, tailscaleServiceRoutes.handle, mcpRoutes.handle, setupRoutes.handle, feedbackRoutes.handle,
@@ -917,14 +1089,16 @@ const authenticatedHandlers = [
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,
   routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, routineGateTestRoutes.handle, routineHandoffRoutes.handle, openTasksRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
-  memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle,
+  memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle, browserBridgeRoutes.handle,
 ];
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url!, "http://x");
+  // Not `new URL`: it throws on a path such as `//`, and a rejection here would stop the gateway for everyone.
+  const url = URL.parse(req.url!, "http://x");
+  if (!url) return send(res, 400, "bad request");
   const p = url.pathname;
   try {
-    if (secondaryProfile && !isLocalProfileRequest(req, profileId, cfg.port, { allowLoopbackHost: p === "/mcp/bot" || p === "/mcp/executor" })) {
+    if (secondaryProfile && !isLocalProfileRequest(req, profileId, cfg.port, { allowLoopbackHost: p === "/mcp/bot" || p === "/mcp/browser" || p === "/mcp/executor" })) {
       return send(res, 403, { error: "This profile is only available on this device" });
     }
     if (secondaryProfile && /^\/api\/access\/(tailscale|tunnel)$/.test(p)) {
@@ -938,6 +1112,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (auth.publicPortClosed(req)) {
       if (p === "/mcp/bot" && !req.headers["cf-ray"]) return await handleMcpHttp(req, res, { tools: botTools, resolveAuth: botWorkspace.resolveMcpAuth, readBody });
+      if (p === "/mcp/browser" && !req.headers["cf-ray"] && (await browserLabOn())) return await browserMcp(req, res);
       if ((p === "/mcp/executor" || p === "/mcp/executor/") && !req.headers["cf-ray"] && (await executorLabOn())) {
         if (await executorProxyRoutes.handle(req, res, url)) return;
       }
@@ -953,6 +1128,10 @@ const server = http.createServer(async (req, res) => {
     if (await authRoutes.handle(req, res, url)) return;
     if (await webhookRoutes.handle(req, res, url)) return;
     if (p === "/mcp/bot") return await handleMcpHttp(req, res, { tools: botTools, resolveAuth: botWorkspace.resolveMcpAuth, readBody });
+    if (p === "/mcp/browser") {
+      if (!(await browserLabOn())) return send(res, 404, { error: "My Browser is a Labs feature that is turned off." });
+      return await browserMcp(req, res);
+    }
     if (p === "/mcp/executor" || p === "/mcp/executor/") {
       if (!(await executorLabOn())) return send(res, 404, { error: "Executor is a Labs feature. Turn it on in Settings → Labs." });
       if (await executorProxyRoutes.handle(req, res, url)) return;
@@ -971,31 +1150,39 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
     return await serveStatic(req, res, p);
   } catch (err) {
-    console.error(req.method, p, err);
-    if (!res.headersSent) {
-      send(res, (err as HttpError).status ?? 500, errorBody(err));
-    } else {
-      res.end();
-    }
+    sendRequestError(req, res, p, err);
   }
 });
 auth.attachServer(server);
 
-server.on("upgrade", async (req, socket, head) => {
+async function handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer) {
+  // Node takes its own error listener off an upgraded socket. Without one, a phone that drops its connection while
+  // the checks below are awaited would stop the gateway.
+  socket.on("error", () => socket.destroy());
   auth.upgraded.add(socket as Socket);
   socket.once("close", () => auth.upgraded.delete(socket as Socket));
   if (auth.publicPortClosed(req) || (secondaryProfile && !isLocalProfileRequest(req, profileId, cfg.port))) {
     socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
     return socket.destroy();
   }
+  const url = URL.parse(req.url!, "http://x");
+  if (!url) {
+    socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    return socket.destroy();
+  }
+  // Ahead of the same-origin check: the extension's origin is never this app's, and it carries its own token.
+  if (url.pathname === BROWSER_WS_PATH) return browserBridgeRoutes.upgrade(req, socket, head);
   if (!checkOrigin(req)) {
     console.warn(`refused cross-site WebSocket from ${String(req.headers.origin ?? "unknown").slice(0, 120)}`);
     socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     return socket.destroy();
   }
-  const url = new URL(req.url!, "http://x");
   if (url.pathname === "/api/voice/cloud/live") return voiceRoutes.liveDictationUpgrade(req, socket, head, url);
   return upgradeT3(req, socket, head, url, { authed: auth.authed, resolveEnvironment });
+}
+// Nothing awaits an event listener: a rejection that got out of here would stop the gateway.
+server.on("upgrade", (req, socket, head) => {
+  handleUpgrade(req, socket, head).catch((error) => { console.error("WebSocket upgrade failed", error); socket.destroy(); });
 });
 
 // ---------- startup & shutdown ----------
@@ -1040,6 +1227,7 @@ function stopGateway() {
   if (stopping) return;
   stopping = true;
   closeMacWiFi?.();
+  browserBridge.close();
   server.close();
   server.closeAllConnections();
   for (const socket of auth.upgraded) socket.destroy();
@@ -1054,6 +1242,8 @@ function stopGateway() {
   environmentPool.closeAll();
   events.closeAll();
   auth.remoteAccess.stop();
+  profileT3Agent?.destroy();
+  void profileT3Dispatcher?.destroy().catch(() => {});
   try { db.close(); } catch {}
   if (!secondaryProfile) {
     try { if (readFileSync(pidFile, "utf8").trim() === String(process.pid)) unlinkSync(pidFile); } catch {}
@@ -1072,6 +1262,10 @@ if (!secondaryProfile && process.platform !== "win32") {
   process.on("SIGHUP", () => { profileRoutes.syncProfileGateways().catch((error) => console.error("Could not reload Threebot profiles:", error)); });
 }
 onProfileDisconnect = stopGateway;
+if (disconnectedEarly) {
+  stopGateway();
+  await new Promise<never>(() => {});
+}
 
 await updateRoutes.boot();
 if (!secondaryProfile) monitors.telemetry.start();

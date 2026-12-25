@@ -14,7 +14,7 @@ const window = domWindow(new Window({ url: 'http://failures.test' }));
 for (const key of ['window','document','navigator','HTMLElement','Element','Node','Event','MouseEvent','localStorage','requestAnimationFrame','cancelAnimationFrame','IntersectionObserver']) Object.defineProperty(globalThis,key,{configurable:true,value:window[key]});
 globalThis.getComputedStyle = window.getComputedStyle.bind(window); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const src = fileURLToPath(new URL('../src/',import.meta.url));
-const bundle = await buildOnce({ configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"development"'}, plugins:[{name:'routine-failure-tests',resolveId:id=>id.endsWith('virtual:failures')?'\0failures':undefined,load:id=>id==='\0failures'?`export {createElement,act} from 'react'; export {createRoot} from 'react-dom/client'; export * from ${JSON.stringify(src+'lib/routineAlerts.ts')}; export * from ${JSON.stringify(src+'lib/routines.ts')}; export {Details, RoutineDetail, RoutineRow} from ${JSON.stringify(src+'components/Details.tsx')}; export {useApp, refreshRoutineRuns} from ${JSON.stringify(src+'store.ts')}; export {t3, T3RpcError} from ${JSON.stringify(src+'lib/t3.ts')};`:undefined}],ssr:{noExternal:true},build:{ssr:'virtual:failures',write:false, rollupOptions: { output: { codeSplitting: false } } }});
+const bundle = await buildOnce({ configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"development"'}, plugins:[{name:'routine-failure-tests',resolveId:id=>id.endsWith('virtual:failures')?'\0failures':undefined,load:id=>id==='\0failures'?`export {createElement,act} from 'react'; export {createRoot} from 'react-dom/client'; export * from ${JSON.stringify(src+'lib/routineAlerts.ts')}; export * from ${JSON.stringify(src+'lib/routines.ts')}; export {Details, RoutineDetail, RoutineRow} from ${JSON.stringify(src+'components/Details.tsx')}; export {useApp} from ${JSON.stringify(src+'store.ts')}; export {refreshRoutineRuns} from ${JSON.stringify(src+'store/routineRuns.ts')}; export {t3, T3RpcError} from ${JSON.stringify(src+'lib/t3.ts')};`:undefined}],ssr:{noExternal:true},build:{ssr:'virtual:failures',write:false, rollupOptions: { output: { codeSplitting: false } } }});
 const temp = await mkdtemp(join(tmpdir(),'bot-routine-failure-tests-')); const file=join(temp,'test.mjs'); await writeFile(file,entryChunk(bundle).code);
 const {createElement:h,act,createRoot,Details,RoutineDetail,RoutineRow,useApp,t3,...r} = await import(pathToFileURL(file).href);
 after(async()=>{for(const c of channels){c.port1.close();c.port2.close();}await window.happyDOM.close();await rm(temp,{recursive:true,force:true,maxRetries:5});});
@@ -239,6 +239,27 @@ test('a new model is a separate step: the card asks before anything runs',async(
  await click(runNow);
  assert.equal(calls.filter(entry=>entry.tag==='scheduledTasks.runNow').length,1,'Run now is the only thing that runs it');
  assert.equal(button('Run now'),undefined,'the confirmation ends once it ran');
+});
+
+test('a recovery is confirmed only for the exact option value that was saved',async()=>{
+ const thinking=(value)=>[{id:'thinking',value}];
+ const optionDescriptors=[{id:'thinking',type:'boolean',label:'Thinking'}];
+ const task={...original,id:'task-typed',modelSelection:{instanceId:'provider',model:'example',options:thinking(true)}};
+ useApp.setState({tasks:[task],routineRuns:{'task-typed':failedRef()},routineRunsStale:{},providers:[{...providers[0],models:providers[0].models.map(entry=>({...entry,capabilities:{optionDescriptors}}))}]} as any);
+ const cheapWith=(value)=>({instanceId:'provider',model:'cheap',options:thinking(value)});
+ const store=(modelSelection)=>act(async()=>useApp.setState({tasks:[{...task,modelSelection}]} as any));
+ const recover=async()=>{ await click(button('Try another model')); await act(async()=>modelRow('Cheap').click()); await act(async()=>document.querySelector<HTMLElement>('[aria-label="Close"]')?.click()); };
+ await render(h(LiveRoutine,{bot,task}));
+ transport=async(tag,payload)=>({task:{...task,...payload,modelSelection:cheapWith('true')}});
+ await recover();
+ assert.deepEqual(calls.find(entry=>entry.tag==='scheduledTasks.upsert').payload.modelSelection,cheapWith(true));
+ assert.doesNotMatch(host.textContent,/Model changed\./,'T3 stored the text, not the option that was picked');
+ await store(task.modelSelection);
+ transport=async(tag,payload)=>({task:{...task,...payload}});
+ await recover();
+ assert.match(host.textContent,/Model changed\./);
+ await store(cheapWith('true'));
+ assert.doesNotMatch(host.textContent,/Model changed\./,'a change made elsewhere ends the confirmation');
 });
 
 test('in the chat, a recovery model goes through the move the sheet already asks for',async()=>{

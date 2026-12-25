@@ -75,6 +75,7 @@ export function InstructionsEditor({
             aria-describedby="instructions-editor-hint"
             className="instructions-editor-textarea"
             value={draft}
+            readOnly={saving}
             autoFocus
             spellCheck
             placeholder="Say what this Bot is for, what it owns, and how it should work."
@@ -113,7 +114,7 @@ export function InstructionsEditor({
         These instructions changed while you were editing, maybe by {bot.name} or in another tab.
         <div className="mt-2 flex flex-wrap gap-2">
           <Pill variant="soft" className="h-9 px-3 text-[12.5px]" disabled={saving} onClick={onOverwrite}>Save mine over it</Pill>
-          <Pill variant="soft" className="h-9 px-3 text-[12.5px]" onClick={onUseTheirs}>Load theirs</Pill>
+          <Pill variant="soft" className="h-9 px-3 text-[12.5px]" disabled={saving} onClick={onUseTheirs}>Load theirs</Pill>
         </div>
       </div>}
 

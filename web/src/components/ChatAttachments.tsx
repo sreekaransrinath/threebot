@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { CloudDownload, Download, FileText, LoaderCircle, Pencil, X } from "lucide-react";
-import { assetUrl, threadTarget, toast } from "../store";
+import { assetUrl, machineSigns, threadTarget, toast, useApp } from "../store";
 import { assetKey, assetSource, isAssetSource } from "../lib/assetCopies";
 import { fileGlyphKind, fileTypeLabel, formatSize } from "../lib/fileCards";
 import { FileCard } from "./FileCard";
@@ -74,24 +74,34 @@ export function ChatAttachmentList({ attachments, align = "end", onAsk, owner, t
 
 function Attachment({ attachment, onOpen, owner, threadId }: { threadId?: string; attachment: ChatAttachment; onOpen: () => void; owner?: string }) {
   const environmentId = threadId ? threadTarget(threadId).environmentId : undefined;
+  const signs = useApp((s) => machineSigns(environmentId, s.machines));
   const [thumbnail, setThumbnail] = useState<string | null>(attachment.previewUrl ?? null);
   const [downloadState, setDownloadState] = useState<"idle" | "preparing" | "started" | "error">("idle");
   const operation = useRef<symbol | null>(null);
+  /** The picture on screen: its machine starting or ceasing to sign leaves it as it is. */
+  const loaded = useRef<string | null>(null);
+  const loadKey = JSON.stringify([attachment.id, attachment.name, attachment.previewUrl, attachment.type, environmentId, threadId, owner]);
   useEffect(() => {
+    setDownloadState("idle");
+    return () => { operation.current = null; };
+  }, [loadKey]);
+  useEffect(() => {
+    if (loaded.current === loadKey) return;
+    loaded.current = null;
     let live = true;
-    setThumbnail(attachment.previewUrl ?? null); setDownloadState("idle");
+    setThumbnail(attachment.previewUrl ?? null);
     if (attachment.type === "image" && !attachment.previewUrl) {
       assetSource(
         () => assetUrl({ _tag: "attachment", attachmentId: attachment.id, disposition: "inline" }, environmentId),
         assetKey({ _tag: "attachment", attachmentId: attachment.id }, threadId),
-        { knownBytes: attachment.sizeBytes ?? undefined, owner },
+        { knownBytes: attachment.sizeBytes ?? undefined, owner, allowed: () => live && machineSigns(environmentId) },
       ).then((url) => {
         if (!isAssetSource(url)) throw new Error("Invalid asset response");
-        if (live) setThumbnail(url);
+        if (live) { loaded.current = loadKey; setThumbnail(url); }
       }).catch(() => { if (live) setThumbnail(null); });
     }
-    return () => { live = false; operation.current = null; };
-  }, [attachment.id, attachment.name, attachment.previewUrl, attachment.type, environmentId, threadId, owner]);
+    return () => { live = false; };
+  }, [loadKey, signs]);
   const download = async () => {
     if (operation.current) return;
     const token = Symbol(); operation.current = token; setDownloadState("preparing");
@@ -128,7 +138,7 @@ function Attachment({ attachment, onOpen, owner, threadId }: { threadId?: string
   return <div className="min-w-0 max-w-full">
     {image ? <div className="chat-attachment relative flex min-w-0 max-w-full items-center gap-1 rounded-2xl">
       <button type="button" ref={ref} onClick={open} aria-label={`Open ${attachment.name}`} title={attachment.name} className="min-w-0 overflow-hidden rounded-2xl text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent">
-        <img src={thumbnail} alt={attachment.name} onError={() => setThumbnail(null)} className="chat-attachment-image max-h-56 max-w-[260px] rounded-2xl border border-line object-cover" />
+        <img src={thumbnail} alt={attachment.name} onError={() => { loaded.current = null; setThumbnail(null); }} className="chat-attachment-image max-h-56 max-w-[260px] rounded-2xl border border-line object-cover" />
       </button>
       {downloadButton}
     </div>
@@ -160,6 +170,7 @@ function PendingAttachment({ attachment: a, state, progress = 0, onRemove, onRet
   const t = useT();
   // A draft restored after a reload or a room switch keeps only metadata: sign the uploaded picture again.
   const restored = a.type === "image" && !a.previewUrl && state === "ready";
+  const signs = useApp((s) => machineSigns(a.environmentId, s.machines));
   const [signed, setSigned] = useState<string | null>(null);
   const [annotating, setAnnotating] = useState(false);
   useEffect(() => {
@@ -168,7 +179,7 @@ function PendingAttachment({ attachment: a, state, progress = 0, onRemove, onRet
     assetUrl({ _tag: "attachment", attachmentId: a.id, disposition: "inline" }, a.environmentId)
       .then((url) => { if (live && isAssetSource(url)) setSigned(url); }).catch(() => {});
     return () => { live = false; };
-  }, [a.id, a.environmentId, restored]);
+  }, [a.id, a.environmentId, restored, signs]);
   const preview = a.previewUrl ?? signed ?? undefined;
   const canAnnotate = a.type === "image" && state === "ready" && Boolean(preview) && Boolean(onAnnotate);
   return (

@@ -48,9 +48,6 @@
 
 html[data-ui-style="grokbot"] .chat-header .side-chats-trigger { border: 0.5px solid var(--sand-border-tertiary, var(--border)); background: color-mix(in srgb, var(--bg-elevated) 78%, transparent); backdrop-filter: blur(var(--sand-blur)); -webkit-backdrop-filter: blur(var(--sand-blur)); }
 
-.side-chats-popover { position: fixed; z-index: 60; display: flex; max-height: min(420px, calc(100dvh - 16px)); flex-direction: column; gap: 4px; overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-elevated); padding: 6px; box-shadow: var(--shadow-pop); }
-.side-chats-popover-title { flex-shrink: 0; margin: 0; padding: 4px 10px 2px; font-size: 12px; font-weight: 500; color: var(--fg-muted); }
-.side-chats-popover .side-chat-rows { min-height: 0; flex: 1 1 auto; overflow-y: auto; }
 .side-chats-popover-new { flex-shrink: 0; margin-top: 2px; min-height: 36px; width: 100%; }
 
 /* Under the sheet's bar: tabs between this conversation's side chats, and New side chat. */

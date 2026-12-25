@@ -4,7 +4,8 @@
 import clsx from "clsx";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, Search, Star, Zap } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
-import { useT } from "../i18n";
+import { useT, type TranslateFn } from "../i18n";
+import { modelSelectionsEqual, sameModelIdentity } from "../lib/botModel";
 import {
   ambiguousModelKeys,
   applyModelPreferences,
@@ -67,6 +68,41 @@ export function modelDisplayName(value: ModelSelection | null | undefined, provi
   return base;
 }
 
+/** A selection's effort and options in words, or as stored when its model is not listed. */
+export function optionDetail(selection: ModelSelection, providers: Provider[]): string {
+  const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
+  const model = provider?.models.find((candidate) => candidate.slug === selection.model);
+  if (provider && model) {
+    const display = buildTraitsTriggerDisplay({ driver: provider.driver, descriptors: getSelectedTraits(model, selection.options).descriptors });
+    if (display.label) return display.label;
+  }
+  return (selection.options ?? []).map((option) => `${option.id}: ${String(option.value)}`).join(", ");
+}
+
+export function modelWithDetail(selection: ModelSelection, providers: Provider[], detail: boolean): string {
+  const name = modelDisplayName(selection, providers) || selection.model;
+  if (!detail) return name;
+  const options = optionDetail(selection, providers);
+  return options ? `${name} (${options})` : name;
+}
+
+/**
+ * Says what a routine has stored when that is not the model its conversation runs on, and how to update it.
+ * Pass only a loaded conversation's model as `running`: a fallback would claim a difference that isn't there.
+ * Empty when both agree or either is unknown.
+ */
+export function savedModelNote(saved: ModelSelection | null | undefined, running: ModelSelection | null | undefined, { providers, preferences }: { providers: Provider[]; preferences: ProviderModelPreferences }, t: TranslateFn): string {
+  if (!saved || !running || modelSelectionsEqual(saved, running)) return "";
+  // An account that is no longer listed has no name; its id still tells it from the one shown.
+  const unlisted = saved.model === running.model && !providers.some((p) => p.instanceId === saved.instanceId);
+  const text = unlisted ? `${saved.model} (${saved.instanceId})` : modelWithDetail(saved, providers, sameModelIdentity(saved, running));
+  const account = providers.find((p) => p.instanceId === running.instanceId);
+  // Only a model the picker lists, on a ready account, can be picked again.
+  return account && isProviderReady(account) && applyModelPreferences(account.models, preferences[account.instanceId]).some((m) => m.slug === running.model)
+    ? t("bots.routines.savedModelUpdate", { saved: text, shown: modelWithDetail(running, providers, false) })
+    : t("bots.routines.savedModel", { saved: text });
+}
+
 /** Provider icon, model name, account badge when needed, status when not ready, and the active effort/options. */
 export function ModelLabel({
   value,
@@ -125,6 +161,7 @@ type Opener = (event?: { currentTarget: EventTarget | null }) => void;
 export function ModelPicker({
   value,
   onChange,
+  onRepick,
   onClose,
   trigger,
   triggerRef,
@@ -142,6 +179,8 @@ export function ModelPicker({
 }: {
   value: ModelSelection | null;
   onChange: (selection: ModelSelection) => void;
+  /** Runs when the model already shown is picked on a ready account, for a caller whose saved choice differs from it. */
+  onRepick?: () => void;
   /** Runs when the panel closes. */
   onClose?: () => void;
   /** Replaces the default trigger. Call `open` (pass the click event to anchor the popover to it). */
@@ -183,6 +222,7 @@ export function ModelPicker({
         anchor={anchor}
         value={value}
         onChange={onChange}
+        onRepick={onRepick}
         onClose={() => { setAnchor(false); onClose?.(); }}
         title={title ?? t("modelPicker.title")}
         note={note}
@@ -341,6 +381,7 @@ function ModelPanel({
   anchor,
   value,
   onChange,
+  onRepick,
   onClose,
   title,
   note,
@@ -352,6 +393,7 @@ function ModelPanel({
   anchor: Element | null;
   value: ModelSelection | null;
   onChange: (selection: ModelSelection) => void;
+  onRepick?: () => void;
   onClose: () => void;
   title: string;
   note?: string;
@@ -390,6 +432,7 @@ function ModelPanel({
   const pick = ({ provider, model }: ListedItem) => {
     if (provider.instanceId === value?.instanceId && model.slug === value?.model) {
       // Picking what is already set changes nothing, so there is nothing to confirm.
+      if (isProviderReady(provider)) onRepick?.();
       if (confirmStep) onClose();
       return;
     }
@@ -772,8 +815,11 @@ function OptionsBar({ s, value, onChange }: { s: PickerState; value: ModelSelect
   const { t, currentModel, currentProvider, currentBadge } = s;
   const { descriptors, selectDescriptors, booleanDescriptors } = getSelectedTraits(currentModel, value?.options);
   if (!value || !currentModel || (!selectDescriptors.some((d) => d.options.length > 1) && booleanDescriptors.length === 0)) return null;
-  const set = (id: string, next: string | boolean) =>
+  const ready = Boolean(currentProvider && isProviderReady(currentProvider));
+  const set = (id: string, next: string | boolean) => {
+    if (!ready) return;
     onChange({ ...value, options: buildProviderOptionSelectionsFromDescriptors(replaceDescriptorCurrentValue(descriptors, id, next)) });
+  };
   const name = getTriggerDisplayModelName(currentModel, currentProvider?.driver);
   const selects = selectDescriptors.filter((d) => d.options.length > 1).sort((a, b) => Number(REASONING_SELECT_DESCRIPTOR_IDS.has(b.id)) - Number(REASONING_SELECT_DESCRIPTOR_IDS.has(a.id)));
   return (
@@ -788,6 +834,7 @@ function OptionsBar({ s, value, onChange }: { s: PickerState; value: ModelSelect
             type="button"
             role="switch"
             aria-checked={descriptor.currentValue === true}
+            disabled={!ready}
             title={descriptor.description ?? (descriptor.id === "fastMode" ? t("modelPicker.fastTooltip") : descriptor.label)}
             className="mp-flag"
             onClick={() => set(descriptor.id, descriptor.currentValue !== true)}
@@ -809,6 +856,7 @@ function OptionsBar({ s, value, onChange }: { s: PickerState; value: ModelSelect
                   type="button"
                   role="radio"
                   aria-checked={current === option.id}
+                  disabled={!ready}
                   title={option.isDefault ? `${option.label} · ${t("common.default")}` : option.label}
                   onClick={() => set(descriptor.id, option.id)}
                 >

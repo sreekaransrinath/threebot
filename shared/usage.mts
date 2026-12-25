@@ -1110,6 +1110,10 @@ export function mergeProviderUsageLimits(
   return merged;
 }
 
+/** Whether a `server.getConfig()` answer is a config at all: an object with a provider list, which may be empty. */
+export const isProviderConfig = (value: unknown): value is Record<string, unknown> & { providers: unknown[] } =>
+  isRecord(value) && Array.isArray(value.providers);
+
 /** Merge already-parsed provider limits with a raw `server.getConfig()` / `providerStatuses` payload. */
 export function mergeProviderUsageWithConfig(
   primary: readonly ParsedProviderLimit[],

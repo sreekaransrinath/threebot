@@ -1,5 +1,5 @@
 // Gateway background monitors (botMap, usagePass, watchdog, telemetry) and built-in Bot MCP
-// services (Vault, Projects, Routine Progress, Routine Handoffs, Memory Search, Offline Docs, Executor Proxy).
+// services (Vault, Projects, Routine Progress, Routine Handoffs, Memory Search, Offline Docs, Usage Limits, Executor Proxy).
 import path from "node:path";
 import { botThreads } from "./auto-update.mts";
 import type { createBotEnvironments } from "./bot-environments.mts";
@@ -81,6 +81,7 @@ export function createGatewayMcpServices({
   threadLineage,
   feedbackTools = null,
   draftTools = null,
+  usageLimitsTools = null,
   recordAudit,
 }: {
   appDir: string;
@@ -109,6 +110,7 @@ export function createGatewayMcpServices({
   threadLineage?: Parameters<typeof createBotTools>[0]["threadLineage"];
   feedbackTools?: ExtraTools | null;
   draftTools?: ExtraTools | null;
+  usageLimitsTools?: ExtraTools | null;
   recordAudit: (entry: AuditInput) => void;
 }) {
   const docsRegistry = createDocsRegistry();
@@ -203,6 +205,7 @@ export function createGatewayMcpServices({
       openTasksTools,
       memorySearchTools,
       docsTools,
+      usageLimitsTools,
       draftTools,
       (await settingsStore.settingsOrDefaults()).githubFeedback !== "off" ? feedbackTools : null,
     ),

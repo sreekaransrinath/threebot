@@ -18,6 +18,48 @@ export function workspaceAssetUrl(resource: LibraryResource, scopeThreadId: stri
   return assetUrl(resource, workspaceEnvironment(owner));
 }
 
+/** An HTTP token (RFC 9110), which every codec name is. */
+const CODEC_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/**
+ * The first usable `codecs` a Content-Type names, unquoted: undefined when it names none, null when none it names is
+ * usable. Each parameter is read whole, so text in a quoted `name` can't pass for one. A usable value is one HTTP token,
+ * or a comma-separated list of them in quotes (RFC 6381 wants a list quoted), with nothing but spaces or tabs after it.
+ * Any other is skipped, never repaired into a codec.
+ */
+function namedCodecs(contentType: string): string | null | undefined {
+  let named: null | undefined;
+  for (const [, name, value] of contentType.matchAll(/;([^=;]*)=?[ \t]*("(?:\\.|[^"\\])*"?[^;]*|[^;]*)/g)) {
+    if (name.trim().toLowerCase() !== "codecs") continue;
+    // Quoted text is printable ASCII without a quote, semicolon or backslash, so trim() only takes ordinary spaces off it.
+    const [, quoted, word = ""] = /^(?:"([ !#-:<-[\]-~]*)"|(\S+))[ \t]*$/.exec(value) ?? [];
+    if ((quoted?.split(",") ?? [word]).every((codec) => CODEC_TOKEN.test(codec.trim()))) return (quoted ?? word).trim();
+    named = null;
+  }
+  return named;
+}
+
+/**
+ * What a signed audio or video URL serves now: its file's type and the codecs named with it (see `namedCodecs`), or null when it doesn't answer with the file.
+ * A player reports a 403, a 404 or a dropped connection with the same error as a codec it lacks, so this asks
+ * again as a player does, for one byte. T3 and the snapshot store answer that with 206, or 416 for an empty
+ * file; a proxy that drops the range answers 200. Any other type is a page (a sign-in, say) in the file's place.
+ */
+export async function servedMedia(url: string, signal: AbortSignal): Promise<{ type: string; codecs: string | null | undefined; empty: boolean } | null> {
+  try {
+    const response = await fetch(url, { headers: { Range: "bytes=0-0" }, credentials: "same-origin", redirect: "error", cache: "no-store", signal });
+    void response.body?.cancel().catch(() => {});
+    const contentType = response.headers.get("content-type") ?? "";
+    const type = contentType.split(";")[0].trim().toLowerCase();
+    const codecs = namedCodecs(contentType);
+    if (response.status === 416) return response.headers.get("content-range")?.trim() === "bytes */0" ? { type, codecs, empty: true } : null;
+    if (response.status !== 206 && response.status !== 200) return null;
+    return /^(audio|video)\/|^application\/(octet-stream|ogg|mp4)$/.test(type) ? { type, codecs, empty: false } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * T3's answers that signing this file will never succeed: it isn't there, isn't a type T3 previews,
  * or (an older T3 that only reads workspace files) its path was refused. Anything else (offline, a

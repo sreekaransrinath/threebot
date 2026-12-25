@@ -37,7 +37,10 @@ export type ThreadProjection = {
   /** The message rows carry the routine that sent them; newer projections only. */
   messages?: ProjectionMessage[] | null;
   runs?: ProjectionRun[] | null;
+  runtimeRequests?: { id?: unknown; kind?: unknown; status?: unknown; responseCapability?: { type?: unknown } | null }[] | null;
   subagents?: { status?: unknown; completedAt?: string | null; updatedAt?: string; remoteChild?: { stoppedThere?: boolean } | null }[] | null;
+  /** The machine the projection was read from ("local" or an environment id), when the reader says. Not T3's. */
+  environmentId?: string | null;
 };
 type ProjectionRow = (Partial<TurnItem> & { item?: TurnItem | null }) | null | undefined;
 type ProjectionMessage = { id?: unknown; runId?: unknown; scheduledTaskId?: unknown };
@@ -56,8 +59,11 @@ export type Preview = {
   pass?: true;
   /** A T3 move or feedback card (or a newer request) still waiting on the user; T3's shell doesn't flag these. */
   pendingCard?: { id: string; type: string };
+  /** Pending user-facing runtime request IDs present in this projection. */
+  pendingRequestIds?: string[];
 };
-export type NameFor = (threadId: string) => string | null | undefined;
+/** A Bot's name by its main thread on a machine ("local" or an environment id). */
+export type NameFor = (threadId: string, environmentId: string) => string | null | undefined;
 type VoiceCall = { at: string; seconds: number };
 type ThreadState = { reactions: Record<string, string[]>; voiceCalls: VoiceCall[] };
 
@@ -141,8 +147,34 @@ export function pendingCard(items: TurnItem[], threadId: string | null): { id: s
   return null;
 }
 
+const USER_FACING_REQUEST_KINDS = new Set([
+  "user_input",
+  "command",
+  "file-change",
+  "file_change",
+  "file-read",
+  "file_read",
+  "permission",
+  "mcp-elicitation",
+  "mcp_elicitation",
+  "approval",
+  "secret",
+  "auth_refresh",
+]);
+
+function pendingProjectionRequestIds(projection: ThreadProjection | null | undefined): string[] {
+  const ids: string[] = [];
+  for (const req of projection?.runtimeRequests ?? []) {
+    if (!req || typeof req.id !== "string" || !req.id || req.status !== "pending") continue;
+    if (req.responseCapability?.type === "not_resumable") continue;
+    if (typeof req.kind === "string" && req.kind && !USER_FACING_REQUEST_KINDS.has(req.kind)) continue;
+    if (!ids.includes(req.id)) ids.push(req.id);
+  }
+  return ids;
+}
+
 /** The newest thing a person would recognize in this conversation, or null when it has none. */
-export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null, threadId: string | null = null): Preview | null {
+export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null, threadId: string | null = null, localEnvironmentId: string | null = null, seen: { unsure?: boolean } = {}): Preview | null {
   const rows = projection?.visibleTurnItems ?? projection?.turnItems ?? [];
   const items = (rows.map((row) => row?.item ?? row).filter(Boolean) as TurnItem[]).sort((a, b) => b.ordinal - a.ordinal);
   const runs = (projection?.runs ?? []).filter((run) => typeof run?.id === "string" && run.id)
@@ -161,8 +193,18 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
   }).sort().at(-1);
   const remoteWork: Preview["remoteWork"] = active ? { kind: "active" } : latestFinish ? { kind: "done", at: latestFinish } : undefined;
   const card = pendingCard(items, threadId);
+  const hasRuntimeRequests = Array.isArray(projection?.runtimeRequests);
+  const pendingRequestIds = hasRuntimeRequests ? pendingProjectionRequestIds(projection) : undefined;
+  // The thread's own machine, by every name a send can give it: none, "local", or its environment id.
+  const machine = projection?.environmentId || "local";
+  const ownMachine = new Set(["", "local", machine, ...(machine === "local" || machine === localEnvironmentId ? [localEnvironmentId ?? ""] : [])]);
   const withRoutine = (preview: Preview): Preview => ({
-    ...preview, ...(routine ? { routine } : {}), ...(routineOrigin ? { routineOrigin } : {}), ...(remoteWork ? { remoteWork } : {}), ...(card ? { pendingCard: card } : {}),
+    ...preview,
+    ...(routine ? { routine } : {}),
+    ...(routineOrigin ? { routineOrigin } : {}),
+    ...(remoteWork ? { remoteWork } : {}),
+    ...(card ? { pendingCard: card } : {}),
+    ...(pendingRequestIds !== undefined ? { pendingRequestIds } : {}),
   });
   for (const item of items) {
     const at = item.completedAt ?? item.startedAt ?? item.updatedAt ?? null;
@@ -176,25 +218,49 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
       if (text) return withRoutine({ kind: "question", role: "assistant", text, at });
     } else if (item.type === "dynamic_tool" && item.status === "completed" && toolName(item) === "t3_thread_send") {
       const input = parsed(item.input);
+      // A send to this same thread on its machine is no message to another Bot (#555): the message it
+      // posted here is the preview instead.
+      const own = item.threadId ?? threadId;
+      const named = typeof input.environmentId === "string" ? input.environmentId.trim() : "";
+      if (own && input.threadId === own && ownMachine.has(named)) continue;
+      // Before this gateway has named itself, a send to this same thread id that names a machine may be to
+      // itself: never guess "another thread" (a push could carry it). The next item stands in until it knows.
+      if (own && input.threadId === own && machine === "local" && !localEnvironmentId) {
+        seen.unsure = true;
+        continue;
+      }
       const text = previewText(input.message);
-      if (text) return withRoutine({ kind: "sent", role: "assistant", text: `Messaged ${nameFor(input.threadId) ?? "a Bot"}: ${text}`, at });
+      // Named only by the Bot on the machine the send went to: a bare id may be another machine's thread.
+      const target = typeof input.environmentId === "string" && !ownMachine.has(input.environmentId.trim()) ? input.environmentId.trim() : machine;
+      // A machine named by id may be this gateway, which hasn't named itself yet: the name can change, so retry.
+      if (target !== machine && machine === "local" && !localEnvironmentId) seen.unsure = true;
+      const name = typeof input.threadId === "string" ? nameFor(input.threadId, target === localEnvironmentId ? "local" : target) : null;
+      if (text) return withRoutine({ kind: "sent", role: "assistant", text: `Messaged ${name ?? "another thread"}: ${text}`, at });
     }
+  }
+  if (card || pendingRequestIds !== undefined) {
+    return withRoutine({ kind: "text", role: "assistant", text: "", at: null });
   }
   return null;
 }
 
 /** Previews are recomputed only for threads whose `updatedAt` stamp moved. */
-export function createThreadPreviews({ projection, nameFor, concurrency = 4 }: { projection: (threadId: string) => Promise<ThreadProjection | null | undefined>; nameFor: () => Promise<NameFor>; concurrency?: number }): (stamps: unknown) => Promise<Record<string, Preview>> {
-  const cache = new Map<string, { stamp: string; preview: Preview | null }>();
+export function createThreadPreviews({ projection, nameFor, localEnvironmentId = async () => null, concurrency = 4 }: { projection: (threadId: string) => Promise<ThreadProjection | null | undefined>; nameFor: () => Promise<NameFor>; localEnvironmentId?: () => Promise<string | null>; concurrency?: number }): (stamps: unknown) => Promise<Record<string, Preview>> {
+  const cache = new Map<string, { stamp: string; preview: Preview | null; retry?: true }>();
+  // This gateway's environment id never changes: a failed probe keeps the last one it confirmed (#555).
+  let confirmedLocal: string | null = null;
   const load = async (threadId: string, stamp: string) => {
-    const preview = latestPreview(await projection(threadId), await nameFor(), threadId);
-    cache.set(threadId, { stamp, preview });
+    confirmedLocal = (await localEnvironmentId().catch(() => null)) ?? confirmedLocal;
+    const seen: { unsure?: boolean } = {};
+    const preview = latestPreview(await projection(threadId), await nameFor(), threadId, confirmedLocal, seen);
+    // Until the gateway has named itself, a send that names a machine may be to this one: recompute it next time.
+    cache.set(threadId, { stamp, preview, ...(seen.unsure ? { retry: true as const } : {}) });
   };
   return async (stamps: unknown) => {
     if (!stamps || typeof stamps !== "object" || Array.isArray(stamps)) throw Object.assign(new Error("stamps must be an object"), { status: 400 });
     const entries = Object.entries(stamps);
     if (entries.length > MAX_STAMPS || entries.some(([id, stamp]) => !THREAD_ID.test(id) || typeof stamp !== "string")) throw Object.assign(new Error("invalid stamps"), { status: 400 });
-    const stale = entries.filter(([id, stamp]) => cache.get(id)?.stamp !== stamp);
+    const stale = entries.filter(([id, stamp]) => cache.get(id)?.stamp !== stamp || cache.get(id)?.retry);
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(concurrency, stale.length) }, async () => {
       while (next < stale.length) {

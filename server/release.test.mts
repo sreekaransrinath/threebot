@@ -972,6 +972,50 @@ test("switchVersion keeps a version that answers and rolls a silent one back, en
   }
 });
 
+test("switchVersion rolls back when the restart itself fails or throws, and never throws with the new version selected", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "tb-switch-"));
+  try {
+    const paths = runtimePaths(home);
+    const v1 = versionDir(home, "1.0.0"), v2 = versionDir(home, "2.0.0");
+    await activate(v1, home);
+    const running = async () => path.basename((await readLink(paths.current))!);
+    const restarts: string[] = [];
+    const asked: (string | null)[] = [];
+    const log: string[] = [];
+    // 2.0.0's restart throws (say its log can't be opened, or node is gone); 1.0.0 restarts and answers.
+    const restart = async () => {
+      restarts.push(await running());
+      if ((await running()) === "2.0.0") throw new Error("EPERM: operation not permitted, open 'gateway.log'");
+    };
+    const healthy = async (want: string | null) => { asked.push(want); return want === null && (await running()) === "1.0.0"; };
+    assert.deepEqual(await switchVersion(v2, { home, version: "2.0.0", restart, healthy, log: (l) => log.push(l) }), { ok: false, back: v1, backHealthy: true });
+    assert.equal(await readLink(paths.current), v1);
+    assert.deepEqual(restarts, ["2.0.0", "1.0.0"]);
+    assert.deepEqual(asked, [null]);
+    assert.ok(log.some((l) => /Couldn't restart on 2\.0\.0 \(EPERM.*\); rolling back/.test(l)));
+
+    // Both restarts fail: still rolled back, reported as not answering, without asking the health check.
+    asked.length = 0;
+    const down = async () => { throw new Error("Threebot's runner script is missing"); };
+    assert.deepEqual(await switchVersion(v2, { home, version: "2.0.0", restart: down, healthy, log: (l) => log.push(l) }), { ok: false, back: v1, backHealthy: false });
+    assert.equal(await readLink(paths.current), v1);
+    assert.deepEqual(asked, []);
+    assert.ok(log.some((l) => /Couldn't restart on 1\.0\.0 \(Threebot's runner script is missing\)/.test(l)));
+
+    // A restart that throws before it returns a promise counts the same, on the way forward and back.
+    let calls = 0;
+    const throwsAtOnce = (): Promise<void> => { calls += 1; if (calls === 1) throw new Error("spawn EINVAL"); return Promise.resolve(); };
+    assert.deepEqual(await switchVersion(v2, { home, version: "2.0.0", restart: throwsAtOnce, healthy, log: (l) => log.push(l) }), { ok: false, back: v1, backHealthy: true });
+    assert.equal(await readLink(paths.current), v1);
+    assert.equal(calls, 2);
+    const alwaysThrows = (): Promise<void> => { throw new Error("spawn EINVAL"); };
+    assert.deepEqual(await switchVersion(v2, { home, version: "2.0.0", restart: alwaysThrows, healthy, log: (l) => log.push(l) }), { ok: false, back: v1, backHealthy: false });
+    assert.equal(await readLink(paths.current), v1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("prune keeps the linked versions even when the link was made through a differently spelled home", async () => {
   const realHome = realpathSync(mkdtempSync(path.join(tmpdir(), "tb-prune-")));
   const linkedHome = path.join(mkdtempSync(path.join(tmpdir(), "tb-prune-link-")), "home");

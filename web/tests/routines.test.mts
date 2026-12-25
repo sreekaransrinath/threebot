@@ -12,9 +12,9 @@ const window = domWindow(new Window({ url: 'http://routines.test' }));
 for (const key of ['window','document','navigator','HTMLElement','Element','Node','Event','MouseEvent','localStorage','requestAnimationFrame','cancelAnimationFrame','IntersectionObserver']) Object.defineProperty(globalThis,key,{configurable:true,value:window[key]});
 globalThis.getComputedStyle = window.getComputedStyle.bind(window); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const src = fileURLToPath(new URL('../src/',import.meta.url));
-const bundle = await buildOnce({ configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"development"'}, plugins:[{name:'routine-tests',resolveId:id=>id.endsWith('virtual:routines')?'\0routines':undefined,load:id=>id==='\0routines'?`export {createElement,act} from 'react'; export {createRoot} from 'react-dom/client'; export * from ${JSON.stringify(src+'lib/routines.ts')}; export * from ${JSON.stringify(src+'lib/routineReports.ts')}; export * from ${JSON.stringify(src+'lib/routineAlerts.ts')}; export {chatDraft} from ${JSON.stringify(src+'lib/chatDrafts.ts')}; export {Details, RoutineDetail, RoutineRow} from ${JSON.stringify(src+'components/Details.tsx')}; export {useApp, refreshRoutineRuns} from ${JSON.stringify(src+'store.ts')}; export {t3, T3RpcError, environmentT3} from ${JSON.stringify(src+'lib/t3.ts')}; export {resetT3Features} from ${JSON.stringify(src+'lib/t3Extensions.ts')};`:undefined}],ssr:{noExternal:true},build:{ssr:'virtual:routines',write:false, rollupOptions: { output: { codeSplitting: false } } }});
+const bundle = await buildOnce({ configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"development"'}, plugins:[{name:'routine-tests',resolveId:id=>id.endsWith('virtual:routines')?'\0routines':undefined,load:id=>id==='\0routines'?`export {createElement,act} from 'react'; export {createRoot} from 'react-dom/client'; export * from ${JSON.stringify(src+'lib/routines.ts')}; export * from ${JSON.stringify(src+'lib/routineReports.ts')}; export * from ${JSON.stringify(src+'lib/routineAlerts.ts')}; export {chatDraft} from ${JSON.stringify(src+'lib/chatDrafts.ts')}; export {Details, DetailsRoutinesTab, RoutineDetail, RoutineRow} from ${JSON.stringify(src+'components/Details.tsx')}; export {modelWithDetail} from ${JSON.stringify(src+'components/ModelPicker.tsx')}; export {useApp} from ${JSON.stringify(src+'store.ts')}; export {refreshRoutineRuns} from ${JSON.stringify(src+'store/routineRuns.ts')}; export {t3, T3RpcError, environmentT3} from ${JSON.stringify(src+'lib/t3.ts')}; export {resetT3Features} from ${JSON.stringify(src+'lib/t3Extensions.ts')};`:undefined}],ssr:{noExternal:true},build:{ssr:'virtual:routines',write:false, rollupOptions: { output: { codeSplitting: false } } }});
 const temp = await mkdtemp(join(tmpdir(),'bot-routine-tests-')); const file=join(temp,'test.mjs'); await writeFile(file,entryChunk(bundle).code);
-const {createElement:h,act,createRoot,chatDraft,Details,RoutineDetail,RoutineRow,useApp,t3,T3RpcError,resetT3Features,...r} = await import(pathToFileURL(file).href);
+const {createElement:h,act,createRoot,chatDraft,Details,DetailsRoutinesTab,RoutineDetail,RoutineRow,modelWithDetail,useApp,t3,T3RpcError,resetT3Features,...r} = await import(pathToFileURL(file).href);
 after(async()=>{for(const c of channels){c.port1.close();c.port2.close();}await window.happyDOM.close();await rm(temp,{recursive:true,force:true});});
 const model={instanceId:'provider',model:'example',options:[{id:'effort',value:'high'}]};
 const bot={slug:'lab',name:'Lab',projectId:'project',mainThreadId:'thread',model};
@@ -339,6 +339,116 @@ test('picking the model the chat already runs closes the sheet without asking',a
  await act(async()=>modelRow('Chat model').click());
  assert.equal(document.querySelector('[role="dialog"]'),null);
  assert.equal(calls.some(c=>c.tag==='scheduledTasks.upsert'||c.tag==='orchestration.launchThread'),false);
+});
+// T3 runs a bound routine on its conversation's model in both modes; the task's stored selection only seeds new threads.
+const accounts=['account-1','account-2'].map((instanceId)=>({instanceId,driver:'claudeAgent',displayName:instanceId,enabled:true,status:'ready',models:[{slug:'big',name:'Big',capabilities:{optionDescriptors:[{id:'effort',type:'select',label:'Effort',options:[{id:'low',label:'Low'},{id:'high',label:'High',isDefault:true}]}]}},{slug:'cheap',name:'Cheap'}]}));
+const savedNote=()=>host.querySelector('#routine-saved-model')?.textContent;
+for(const {what,threadMode,name,shown,saved:savedAs,running,stored} of [
+ {what:'another account of the same model',threadMode:'fresh_session',name:'Big',shown:'Big (2)',saved:'Big (1)',running:{instanceId:'account-2',model:'big',options:[{id:'effort',value:'high'}]},stored:{instanceId:'account-1',model:'big',options:[{id:'effort',value:'high'}]}},
+ {what:'another model',threadMode:'continue',name:'Cheap',shown:'Cheap (1)',saved:'Big (1)',running:{instanceId:'account-1',model:'cheap'},stored:{instanceId:'account-1',model:'big'}},
+ {what:'other options',threadMode:'fresh_session',name:'Big',shown:'Big (1)',saved:'Big (1) (High)',running:{instanceId:'account-1',model:'big',options:[{id:'effort',value:'low'}]},stored:{instanceId:'account-1',model:'big',options:[{id:'effort',value:'high'}]}},
+ {what:'the text "true" for a true option',threadMode:'continue',name:'Cheap',shown:'Cheap (1)',saved:'Cheap (1) (thinking: true)',running:{instanceId:'account-1',model:'cheap',options:[{id:'thinking',value:true}]},stored:{instanceId:'account-1',model:'cheap',options:[{id:'thinking',value:'true'}]}},
+ {what:'an account that is gone',threadMode:'fresh_session',name:'Big',shown:'Big (1)',saved:'big (account-9)',running:{instanceId:'account-1',model:'big'},stored:{instanceId:'account-9',model:'big'}},
+]) test(`picking the shown model again saves it when the routine still stores ${what}`,async()=>{
+ const task={...original,threadId:'routine',threadMode,modelSelection:stored};
+ useApp.setState({threads:{routine:{id:'routine',modelSelection:running,latestRunId:'run-1'}},tasks:[structuredClone(task)],providers:accounts});
+ transport=async(tag,payload)=>({task:{...task,...payload}});
+ await render(h(LiveRoutine,{bot,task}));
+ assert.ok(host.textContent.includes(`Runs on ${shown} in its own conversation`),'the model shown is the one that runs');
+ assert.equal(savedNote(),`Saved model: ${savedAs}. Pick ${shown} again to update it.`);
+ assert.match(document.querySelector('.model-trigger').getAttribute('aria-describedby'),/routine-saved-model/);
+ await click(document.querySelector('.model-trigger'));
+ assert.equal(modelRow(name).getAttribute('aria-checked'),'true');
+ await act(async()=>modelRow(name).click());
+ assert.deepEqual(calls.map(c=>c.tag),['scheduledTasks.upsert'],'the conversation already runs it, so only the routine is saved');
+ const saved=calls[0].payload;
+ assert.deepEqual(saved.modelSelection,running);assert.equal(saved.id,task.id);assert.equal(saved.threadId,'routine');assert.equal(saved.threadMode,threadMode);
+ assert.deepEqual(useApp.getState().tasks.find(t=>t.id===task.id).modelSelection,running);
+ assert.equal(savedNote(),undefined,'nothing extra once both agree');
+ await act(async()=>modelRow(name).click());
+ assert.equal(calls.length,1,'once both agree, picking it again changes nothing');
+});
+for(const [state,extra] of Object.entries({disabled:{enabled:false,status:'disabled'},'signed-out':{status:'ready',auth:{status:'unauthenticated'}}})) for(const place of ['own conversation','chat']) test(`picking the shown model again on a ${state} account saves nothing (${place})`,async()=>{
+ const running={instanceId:'account-2',model:'big',options:[]};const threadId=place==='chat'?'thread':'routine';
+ const task={...original,threadId,threadMode:'fresh_session',modelSelection:{instanceId:'account-1',model:'big',options:[]}};
+ const list=accounts.map((p)=>p.instanceId==='account-2'?{...p,...extra}:p);
+ useApp.setState({threads:{[threadId]:{id:threadId,modelSelection:running,latestRunId:'run-1'}},tasks:[structuredClone(task)],providers:list,allProviders:list});
+ try{
+  await render(h(LiveRoutine,{bot,task}));
+  assert.equal(savedNote(),'Saved model: Big (1).','the difference shows, without offering a pick that cannot work');
+  await click(place==='chat'?button('Use its own model…'):document.querySelector('.model-trigger'));
+  const row=[...document.querySelectorAll('.model-row')].find((el)=>el.getAttribute('aria-checked')==='true');
+  assert.equal(row.getAttribute('data-instance-id'),'account-2');assert.equal(row.getAttribute('aria-disabled'),'true');
+  await click(row);
+  assert.deepEqual(calls.map(c=>c.tag).filter(tag=>tag==='dispatch'||tag==='scheduledTasks.upsert'||tag==='orchestration.launchThread'),[]);
+ }finally{useApp.setState({allProviders:[]});}
+});
+test('until the chat has loaded, its fallback model is neither compared nor saved',async()=>{
+ const fallback={instanceId:'account-1',model:'cheap',options:[]};const stored={instanceId:'account-1',model:'big',options:[]};
+ const task={...original,threadId:'thread',threadMode:'fresh_session',modelSelection:stored};
+ useApp.setState({bots:{lab:{...bot,model:fallback}},threads:{},projects:{project:{id:'project',defaultModelSelection:fallback}},tasks:[structuredClone(task)],providers:accounts});
+ try{
+  await render(h(LiveRoutine,{bot:{...bot,model:fallback},task}));
+  assert.equal(savedNote(),undefined);
+  await click(button('Use its own model…'));
+  assert.doesNotMatch(document.querySelector('[role="dialog"]').textContent,/Saved model/);
+  assert.equal(modelRow('Cheap').getAttribute('aria-checked'),'true','the fallback is what the row shows');
+  await act(async()=>modelRow('Cheap').click());
+  assert.deepEqual(calls,[],'the fallback never replaces the stored model');
+  await act(async()=>useApp.setState({threads:{thread:{id:'thread',modelSelection:stored}}}));
+  assert.equal(savedNote(),undefined,'the chat runs what is stored');
+  await act(async()=>useApp.setState({threads:{thread:{id:'thread',modelSelection:{...stored,instanceId:'account-2'}}}}));
+  assert.equal(savedNote(),'Saved model: Big (1). Pick Big (2) again to update it.');
+ }finally{useApp.setState({projects:{}});}
+});
+test('until its own conversation has loaded, a routine shows its stored model and nothing to update',async()=>{
+ const task={...original,threadId:'routine',threadMode:'continue',modelSelection:{instanceId:'account-1',model:'big',options:[]}};
+ useApp.setState({threads:{},tasks:[structuredClone(task)],providers:accounts});
+ await render(h(LiveRoutine,{bot,task}));
+ assert.equal(savedNote(),undefined);
+ await click(document.querySelector('.model-trigger'));
+ await act(async()=>modelRow('Big').click());
+ assert.deepEqual(calls,[]);
+});
+test('a running model hidden from the picker is not offered as a pick',async()=>{
+ const task={...original,threadId:'routine',threadMode:'continue',modelSelection:{instanceId:'account-1',model:'big',options:[]}};
+ const preferences=useApp.getState().providerModelPreferences;
+ useApp.setState({threads:{routine:{id:'routine',modelSelection:{instanceId:'account-1',model:'cheap',options:[]},latestRunId:'run-1'}},tasks:[structuredClone(task)],providers:accounts,providerModelPreferences:{'account-1':{hiddenModels:['cheap'],modelOrder:[]}}});
+ try{
+  await render(h(LiveRoutine,{bot,task}));
+  assert.equal(savedNote(),'Saved model: Big (1).');
+  await click(document.querySelector('.model-trigger'));
+  assert.equal(modelRow('Cheap'),undefined,'the picker does not list it');
+ }finally{useApp.setState({providerModelPreferences:preferences});}
+});
+test('a model listed without a name is called by its slug',()=>{
+ const nameless=[{instanceId:'pi',driver:'pi',displayName:'Pi',enabled:true,status:'ready',models:[{slug:'big',name:''}]}];
+ assert.equal(modelWithDetail({instanceId:'pi',model:'big'},nameless,false),'big');
+ assert.equal(modelWithDetail({instanceId:'pi',model:'big',options:[{id:'effort',value:'high'}]},nameless,true),'big (effort: high)');
+});
+test('a stored option of another type is not the chat model',async()=>{
+ const chatModel={instanceId:'pi',model:'big',options:[{id:'thinking',value:true}]};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}}});
+ transport=async(tag,payload)=>tag==='orchestration.launchThread'?{threadId:'routine-thread'}:{task:{...original,...payload}};
+ const task={...original,threadId:'thread',threadMode:'continue',modelSelection:chatModel};
+ assert.equal(await r.setRoutineModel(task,bot,structuredClone(chatModel)),null);
+ assert.equal((await r.setRoutineModel(task,bot,{...chatModel,options:[{id:'thinking',value:'true'}]})).threadId,'routine-thread');
+});
+test('picking the chat model for a chat routine saves a stored selection that fell behind, without moving it',async()=>{
+ const chatModel={instanceId:'account-2',model:'big',options:[]};
+ const task={...original,threadId:'thread',threadMode:'fresh_session',modelSelection:{instanceId:'account-1',model:'big',options:[]}};
+ useApp.setState({bots:{lab:{...bot,model:chatModel}},threads:{thread:{id:'thread',modelSelection:chatModel}},tasks:[structuredClone(task)],providers:accounts});
+ transport=async(tag,payload)=>({task:{...task,...payload}});
+ await render(h(LiveRoutine,{bot,task}));
+ const note='Saved model: Big (1). Pick Big (2) again to update it.';
+ assert.equal(savedNote(),note);
+ await click(button('Use its own model…'));
+ assert.ok(document.querySelector('[role="dialog"]').textContent.includes(note),'the sheet says it where the pick is made');
+ await act(async()=>modelRow('Big').click());
+ assert.equal(document.querySelector('[role="dialog"]'),null,'nothing moves, so there is nothing to confirm');
+ assert.deepEqual(calls.map(c=>c.tag),['scheduledTasks.upsert']);
+ assert.deepEqual(calls[0].payload.modelSelection,chatModel);assert.equal(calls[0].payload.threadId,'thread');assert.equal(calls[0].payload.threadMode,'fresh_session');
+ assert.equal(savedNote(),undefined);
 });
 test('a run that starts while the move is being confirmed holds the move until it finishes',async()=>{
  const chatModel={instanceId:'pi',model:'chat-model',options:[]};
@@ -1711,4 +1821,117 @@ test('the phone Routines page folds quiet passes and brings re-enabled reminders
   await act(async () => useApp.setState({ tasks: [{ ...task, enabled: true }] }));
   assert.match(host.textContent, /Check example/);
   assert.equal(button('Completed (1)'), undefined);
+});
+
+test('isCompletedOneShotRoutine separates completed one-shots from recurring, pending, and actionable tasks', () => {
+  const baseOnce = {
+    ...original,
+    id: 'once-done',
+    title: 'Send recap once',
+    enabled: false,
+    schedule: { type: 'once' as const, runAt: '2026-11-20T09:00:00Z' },
+    runCount: 1,
+    lastRunAt: '2026-11-20T09:00:02Z',
+    lastRunStatus: 'succeeded',
+  };
+  assert.equal(r.isCompletedOneShotRoutine(baseOnce), true);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, enabled: true }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, runCount: 0, lastRunAt: null }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, lastRunStatus: 'failed' }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, lastRunInProgress: true }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, lastRunQueued: true }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, blockedByPolicy: 'Policy' }), false);
+  assert.equal(r.isCompletedOneShotRoutine(baseOnce, { actionable: true }), false);
+  // Paused recurring routines stay in the main list.
+  assert.equal(r.isCompletedOneShotRoutine({ ...original, enabled: false, runCount: 5, lastRunAt: '2026-11-20T09:00:02Z', lastRunStatus: 'succeeded' }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, schedule: { type: 'interval', everyMs: 3_600_000 } }), false);
+});
+
+test('DetailsRoutinesTab collapses completed one-shots, keeps actionable items visible, and clears completed on confirm', async () => {
+  const recurringPaused = { ...original, id: 'rec-paused', title: 'Weekly digest', enabled: false, runCount: 3, lastRunAt: '2026-11-20T08:00:00Z', lastRunStatus: 'succeeded' };
+  const failedOnce = { ...original, id: 'once-failed', title: 'Failed one-shot', enabled: false, schedule: { type: 'once' as const, runAt: '2026-11-20T09:00:00Z' }, runCount: 1, lastRunAt: '2026-11-20T09:00:01Z', lastRunStatus: 'failed' };
+  const attentionOnce = { ...original, id: 'once-attn', title: 'Waiting one-shot', enabled: false, threadId: 't-attn', schedule: { type: 'once' as const, runAt: '2026-11-20T09:30:00Z' }, runCount: 1, lastRunAt: '2026-11-20T09:30:01Z', lastRunStatus: 'succeeded' };
+  const doneOnceA = { ...original, id: 'once-done-a', title: 'One-off A', enabled: false, schedule: { type: 'once' as const, runAt: '2026-11-19T09:00:00Z' }, runCount: 1, lastRunAt: '2026-11-19T09:00:02Z', lastRunStatus: 'succeeded' };
+  const doneOnceB = { ...original, id: 'once-done-b', title: 'One-off B', enabled: false, schedule: { type: 'once' as const, runAt: '2026-11-19T10:00:00Z' }, runCount: 1, lastRunAt: '2026-11-19T10:00:02Z', lastRunStatus: 'succeeded' };
+  const allTasks = [recurringPaused, failedOnce, attentionOnce, doneOnceA, doneOnceB];
+
+  useApp.setState({
+    tasks: allTasks,
+    routineRuns: {
+      'once-attn': { threadId: 't-attn', runId: 'run-attn', at: '2026-11-20T09:30:05Z', status: 'waiting', consecutiveFailures: 0 },
+    },
+    routineRunsStale: {},
+    threads: {
+      't-attn': {
+        threadId: 't-attn',
+        projectId: 'p1',
+        title: 'Waiting one-shot',
+        status: 'waiting',
+        latestRunId: 'run-attn',
+        pendingRuntimeRequest: { id: 'req-1', kind: 'approval', blocking: true },
+        archivedAt: null,
+        updatedAt: '2026-11-20T09:30:05Z',
+      },
+    },
+    threadData: {},
+    previews: {},
+  } as any);
+
+  const opened: string[] = [];
+  const deleted: string[] = [];
+  transport = async (tag, payload: any) => {
+    if (tag === 'scheduledTasks.delete') {
+      deleted.push(payload.id);
+      return { id: payload.id };
+    }
+    return {};
+  };
+
+  await render(h(DetailsRoutinesTab, {
+    bot,
+    tasks: allTasks,
+    onOpenRoutine: (id: string) => opened.push(id),
+    onCreate() {},
+    routinesOnly: false,
+  }));
+
+  // Active list shows paused recurring, failed one-shot, and needs-attention one-shot; completed one-shots stay collapsed.
+  const activeBox = host.querySelector('[data-active-routines]');
+  assert.ok(activeBox);
+  assert.match(activeBox.textContent ?? '', /Weekly digest/);
+  assert.match(activeBox.textContent ?? '', /Failed one-shot/);
+  assert.match(activeBox.textContent ?? '', /Waiting one-shot/);
+  assert.doesNotMatch(host.textContent ?? '', /One-off A|One-off B/);
+
+  const disclosureBtn = [...host.querySelectorAll('button')].find((b) => /Completed \(2\)/.test(b.textContent ?? ''));
+  assert.ok(disclosureBtn, 'expected Completed (2) disclosure toggle');
+  assert.equal(disclosureBtn.getAttribute('aria-expanded'), 'false');
+
+  // Expand disclosure and open one completed row.
+  await click(disclosureBtn);
+  assert.equal(disclosureBtn.getAttribute('aria-expanded'), 'true');
+  assert.match(host.textContent ?? '', /One-off A/);
+  assert.match(host.textContent ?? '', /One-off B/);
+  const rowBtn = [...host.querySelectorAll('button')].find((b) => /One-off A/.test(b.textContent ?? ''));
+  assert.ok(rowBtn);
+  await click(rowBtn);
+  assert.deepEqual(opened, ['once-done-a']);
+
+  // Clear completed asks for confirmation; cancel keeps tasks intact.
+  const clearBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Clear completed');
+  assert.ok(clearBtn);
+  await click(clearBtn);
+  assert.match(host.textContent ?? '', /Delete 2 completed one-shot routines\?/);
+  const cancelBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel');
+  assert.ok(cancelBtn);
+  await click(cancelBtn);
+  assert.deepEqual(deleted, []);
+
+  // Confirm deletes only the two completed one-shots, leaving active/paused/failed/attention tasks untouched.
+  await click(clearBtn);
+  const confirmBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Delete completed');
+  assert.ok(confirmBtn);
+  await click(confirmBtn);
+  assert.deepEqual(deleted, ['once-done-a', 'once-done-b']);
+  assert.deepEqual(useApp.getState().tasks.map((task: any) => task.id), ['rec-paused', 'once-failed', 'once-attn']);
 });

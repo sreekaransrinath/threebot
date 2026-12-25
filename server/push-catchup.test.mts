@@ -312,3 +312,22 @@ test("a half-open socket: a thread created in the silence before the close still
   assert.equal(t.sent.length, 1, "no duplicate after another drop");
   t.notifier.stop();
 });
+
+test("a reconnect changing primary from A to B while pendingRequestCount grows does not emit a premature resolved push", async () => {
+  const t = harness();
+  void t.notifier.start();
+  await until(() => t.connects() === 1);
+  t.snapshot([side("side-1", null)]);
+  t.update(side("side-1", "r-1", { pendingRequestCount: 1 }));
+  await until(() => t.sent.length === 1);
+  await t.reconnect();
+  t.snapshot([side("side-1", "r-2", { pendingRequestCount: 2 })]);
+  await until(() => t.sent.length === 2);
+  await settle();
+  assert.deepEqual(t.sent.map((p) => [p.kind, p.tag, p.renotify]), [
+    ["waiting", "waiting:alpha:side-1", undefined],
+    ["waiting", "waiting:alpha:side-1", true],
+  ]);
+  assert.match(t.sent[1].url, /request=r-2/);
+  t.notifier.stop();
+});

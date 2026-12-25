@@ -407,10 +407,11 @@ test("busy state disables every model action for that Bot", async () => {
 
 test("a secondary thread has one This side chat picker, notes a default fallback, and writes only that thread", async () => {
   const target = freshBot();
+  const sideLineage = { parentThreadId: "main", relationshipToParent: "fork", rootThreadId: "main", sideChat: true };
   useApp.setState(baseState({
     bots: { [target.slug]: target }, selected: target.slug,
     projects: { [syncKey]: project(FAST) },
-    threads: { main: shell("main", FAST), side: shell("side", DEEP, { projectId: "project" }) },
+    threads: { main: shell("main", FAST), side: shell("side", DEEP, { projectId: "project", lineage: sideLineage }) },
   }) as any);
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "side" })));
   let text = host.textContent ?? "";
@@ -429,7 +430,7 @@ test("a secondary thread has one This side chat picker, notes a default fallback
   assert.deepEqual(dispatchCalls().map((command) => [command.type, command.threadId]), [["thread.model-selection.set", "side"]]);
   assert.equal(dispatchCalls()[0].modelSelection.model, "gpt-fast");
 
-  await act(async () => { useApp.setState({ threads: { main: shell("main", FAST), side: shell("side", null) } } as any); });
+  await act(async () => { useApp.setState({ threads: { main: shell("main", FAST), side: shell("side", null, { lineage: sideLineage }) } } as any); });
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "side" })));
   text = host.textContent ?? "";
   assert.match(text, /Using the default for new chats\./);
@@ -574,6 +575,14 @@ test("SearchDialog reports a failed model update instead of success", async () =
   assert.equal(/now uses GPT Deep/.test(toast), false);
 });
 
+test("a topic's model picker says this topic", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({ bots: { [target.slug]: target }, selected: target.slug, threads: { main: shell("main", FAST), trip: shell("trip", DEEP, { projectId: "project" }) } }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "trip" })));
+  assert.match(host.textContent ?? "", /This topic/);
+  assert.ok(byAria(/^This topic: Deep/));
+});
+
 test("SearchDialog uses an honest default-only message when the Bot has no main thread", async () => {
   const target = freshBot({ mainThreadId: null });
   useApp.setState(baseState({
@@ -661,7 +670,7 @@ test("a side chat model picker stays enabled while the Bot's main model write is
   useApp.setState(baseState({
     bots: { [target.slug]: target }, selected: target.slug,
     projects: { [syncKey]: project(FAST) },
-    threads: { main: shell("main", FAST), side: shell("side", DEEP, { projectId: "project" }) },
+    threads: { main: shell("main", FAST), side: shell("side", DEEP, { projectId: "project", lineage: { parentThreadId: "main", relationshipToParent: "fork", rootThreadId: "main", sideChat: true } }) },
     botModelSync: { [syncKey]: { botKey: syncKey, slug: target.slug, busy: true, target: "both", partial: null } },
   }) as any);
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "side" })));

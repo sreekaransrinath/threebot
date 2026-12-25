@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createMachines, machineStatus, pairedRoutesFile, safeOrigin, type PeerLink } from "./machines.mts";
 import { createEnvironmentRouter } from "./environment-routes.mts";
 import { PeerRequestError } from "./peer-network.mts";
+import { createMachineRoutes } from "./routes/machines.mts";
 
 const LOCAL = { environmentId: "this-mac", label: "Air M5", serverVersion: "0.1.9", platform: { machine: "laptop" }, capabilities: { peerLinks: true } };
 const link = (environmentId: string, label: string, status: PeerLink["status"], urls = [`https://${environmentId}.ts.net`]): PeerLink =>
@@ -99,6 +102,20 @@ test("pairing swaps a one-time code for a private direct route the environment r
     await machines.unpair("nas");
     await assert.rejects(router("nas"), { status: 403 });
     await assert.rejects(machines.pair("nas", "has space"), /pairing code/);
+  } finally { await rm(root, { recursive: true }); }
+});
+
+test("machines paired or unpaired at the same time all keep their own route", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "machines-"));
+  try {
+    const ids = ["nas", "m4", "m5", "win", "vps", "pi"];
+    const net = network(Object.fromEntries([...ids, "old"].map((id) => [`https://${id}.ts.net`, { environmentId: id }])));
+    const machines = createMachines({ appDir: root, t3Url: "x", version: "0.1.7", fetcher: net.fetcher, localDescriptor: async () => LOCAL,
+      listLinks: async () => [...ids, "old"].map((id) => link(id, id, "reachable", [`https://${id}.ts.net`])), routeFiles: async () => ({}) });
+    await machines.pair("old", "GOODCODE");
+    // The background upgrade pairs every linked machine while the user pairs one and removes another by hand.
+    await Promise.all([...ids.map((id) => machines.pair(id, "GOODCODE")), machines.unpair("old")]);
+    assert.deepEqual(Object.keys(JSON.parse(await readFile(pairedRoutesFile(root), "utf8"))).sort(), [...ids].sort());
   } finally { await rm(root, { recursive: true }); }
 });
 
@@ -1141,4 +1158,51 @@ test("probeThreebot attaches structured diagnostics to unreachable gateways and 
   assert.equal(recovered.threebotStatus, "detected");
   assert.equal(recovered.threebotError, undefined);
   assert.equal(recovered.threebotDiagnostic, undefined);
+});
+
+test("leaving a linked thread while its stream is still opening ends the stream", async (t) => {
+  let opening!: () => void, open!: () => void, cancelled!: () => void;
+  const asked = new Promise<void>((resolve) => { opening = resolve; });
+  const ready = new Promise<void>((resolve) => { open = resolve; });
+  const ended = new Promise<string>((resolve) => { cancelled = () => resolve("cancelled"); });
+  const routes = createMachineRoutes({
+    machineFor: async () => ({ route: "linked", status: "online", label: "NAS" }),
+    streamLinkedThread: async () => { opening(); await ready; return { done: new Promise(() => {}), cancel: () => cancelled() }; },
+  } as unknown as Parameters<typeof createMachineRoutes>[0]);
+  let closed!: () => void;
+  const gone = new Promise<void>((resolve) => { closed = resolve; });
+  const server = http.createServer((req, res) => { res.on("close", closed); void routes.handle(req, res, new URL(req.url!, "http://x")); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const request = http.get({ port: (server.address() as AddressInfo).port, path: "/api/machines/nas/threads/thread/stream" });
+  request.on("error", () => {});
+  await asked;
+  request.destroy();
+  await gone;
+  open();
+  assert.equal(await Promise.race([ended, delay(1_000, "still open")]), "cancelled");
+});
+
+test("leaving a linked thread while resolving the machine never opens or leaks the stream", async (t) => {
+  let looking!: () => void, resolved!: () => void;
+  const looked = new Promise<void>((resolve) => { looking = resolve; });
+  const ready = new Promise<void>((resolve) => { resolved = resolve; });
+  let opened = false;
+  const routes = createMachineRoutes({
+    machineFor: async () => { looking(); await ready; return { route: "linked", status: "online", label: "NAS" }; },
+    streamLinkedThread: async () => { opened = true; return { done: new Promise(() => {}), cancel: () => {} }; },
+  } as unknown as Parameters<typeof createMachineRoutes>[0]);
+  let closed!: () => void;
+  const gone = new Promise<void>((resolve) => { closed = resolve; });
+  const server = http.createServer((req, res) => { res.on("close", closed); void routes.handle(req, res, new URL(req.url!, "http://x")); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const request = http.get({ port: (server.address() as AddressInfo).port, path: "/api/machines/nas/threads/thread/stream" });
+  request.on("error", () => {});
+  await looked;
+  request.destroy();
+  await gone;
+  resolved();
+  await delay(50);
+  assert.equal(opened, false);
 });

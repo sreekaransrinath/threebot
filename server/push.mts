@@ -2,7 +2,7 @@
 // subscriptions and iPhone device tokens live in one JSON file, and the gateway watches T3's thread
 // shell for finished or waiting Bots. A push only says which Bot and a short preview; the actual
 // conversation stays in T3.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { generateVAPIDKeys, sendNotification, WebPushError } from "web-push";
@@ -23,7 +23,9 @@ const MAX_ENDPOINT = 2_048;
 // A device that is looking at a Bot says so every few seconds; the claim lapses on its own if the
 // page goes away without saying goodbye.
 const WATCHING_MS = 30_000;
-const FALLBACK_SUBJECT = "mailto:threebot@localhost";
+// The contact that signs a push when no address of this install is known, as on a page opened at
+// http://localhost. Apple refuses a localhost one (403 BadJwtToken), so it is the project's site.
+const FALLBACK_SUBJECT = "https://threebot.dev";
 
 export type PushSubscriptionRecord = {
   endpoint: string;
@@ -74,8 +76,12 @@ export type PushPayload = {
   badgeData?: string;
   /** When the event happened, for clients that show it. */
   timestamp?: number;
+  /** Monotonic gateway send timestamp so delayed resolutions never close a newer waiting notice. */
+  sentAt?: number;
   /** "resolved" closes the notification with this tag instead of showing one (see quietClose). */
   kind?: "finished" | "waiting" | "failed" | "resolved";
+  /** Re-alert an existing notification with the same tag (e.g. a new request arrived while waiting). */
+  renotify?: boolean;
 };
 
 // What a presence report may name: a Bot reference as the page keeps it (a slug, or
@@ -102,7 +108,16 @@ function viewKey(bot: unknown, room: unknown, thread: unknown): string | null | 
 }
 
 type VapidDetails = { subject: string; publicKey: string; privateKey: string };
-type Sender = (subscription: PushSubscription, payload: string, options?: { TTL?: number; urgency?: string; vapidDetails?: VapidDetails; topic?: string }) => Promise<unknown>;
+/** web-push waits forever by default, and one silent push service would hold up every device after it. */
+const WEB_PUSH_TIMEOUT_MS = 10_000;
+/** Ends a wait the socket's own timeout doesn't cover in one go, such as a stalled TLS handshake. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("The push service did not answer in time")), ms); })]);
+  } finally { clearTimeout(timer); }
+}
+type Sender = (subscription: PushSubscription, payload: string, options?: { TTL?: number; timeout?: number; urgency?: string; vapidDetails?: VapidDetails; topic?: string }) => Promise<unknown>;
 
 function record(value: unknown): PushSubscriptionRecord | null {
   if (!value || typeof value !== "object") return null;
@@ -139,6 +154,38 @@ function apnsRecord(value: unknown): ApnsDeviceRecord | null {
 const apnsKey = (token: string) => `apns:${token}`;
 
 /**
+ * Why a push was not delivered: the push service's status and, when its answer names one, its
+ * reason, such as Apple's `{"reason":"BadJwtToken"}`. Goes to the log and to the Settings test.
+ */
+export function pushFailureReason(failure: unknown): string {
+  if (!(failure instanceof WebPushError)) return failure instanceof Error ? failure.message : String(failure);
+  const reason = serviceReason(failure.body);
+  return reason ? `HTTP ${failure.statusCode} (${reason})` : `HTTP ${failure.statusCode}`;
+}
+
+/**
+ * The `reason` or `message` of a JSON answer, or a plain-text answer. Another site's words on their
+ * way to the log and the app: no markup, links, long token-like runs or control characters (a push
+ * service must not be able to echo a subscription URL there, RFC 8030 section 8.5), and one short line.
+ */
+function serviceReason(body: unknown): string {
+  if (typeof body !== "string" || body.length > 4096) return "";
+  let text: unknown = body;
+  try {
+    const parsed = JSON.parse(body) as { reason?: unknown; message?: unknown } | null;
+    text = parsed?.reason ?? parsed?.message;
+  } catch { /* not JSON: the body itself */ }
+  if (typeof text !== "string" || text.includes("<")) return "";
+  return text
+    .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/https?:\/\/\S+/giu, "[link]")
+    .replace(/[A-Za-z0-9._~+/=-]{32,}/gu, "[hidden]")
+    .replace(/\s{2,}/gu, " ")
+    .trim()
+    .slice(0, 120);
+}
+
+/**
  * A contact a push service will accept: a mailto: or https: address on a real domain. Apple answers
  * 403 BadJwtToken to localhost, .local and bare host names, so those are not usable.
  */
@@ -160,11 +207,6 @@ export function usableSubject(value: unknown): string | null {
   return /^mailto:/iu.test(text) ? text : new URL(text).origin;
 }
 
-/**
- * RFC 8030 Topic: while a device is offline, its push service keeps only the latest message with
- * this topic, so it wakes up with one notice instead of a burst. The notification tag is the same
- * identifier; a value that does not fit the 32-character base64url limit is hashed.
- */
 // Push services take about 4 KB of payload; encryption adds about 100 bytes. The small embedded
 // images go first when a message would not fit (the full-size URLs remain).
 const MAX_PAYLOAD = 3_500;
@@ -181,8 +223,21 @@ export function fitPayload(payload: PushPayload): PushPayload {
   return fits(fitted) ? fitted : { ...fitted, title: clipText(fitted.title, 24), body: clipText(fitted.body, 24) };
 }
 
+const hashedTag = (tag: string) => createHash("sha256").update(tag).digest("base64url").slice(0, 32);
+
+/** The tag in the short form APNs collapses on and the native app matches: itself when it fits, else its hash. */
 export function pushTopic(tag: string): string {
-  return /^[A-Za-z0-9_-]{1,32}$/.test(tag) ? tag : createHash("sha256").update(tag).digest("base64url").slice(0, 32);
+  return /^[A-Za-z0-9_-]{1,32}$/.test(tag) ? tag : hashedTag(tag);
+}
+
+/**
+ * RFC 8030 Topic: while a device is offline, its push service keeps only the latest message with
+ * this topic, so it wakes up with one notice instead of a burst. Always the tag's hash: Apple takes
+ * only a topic that decodes as base64url and answers 400 BadWebPushTopic to the rest, such as any
+ * text of 4n + 1 characters, so a Bot with a five or nine letter slug never notified Safari.
+ */
+export function webPushTopic(tag: string): string {
+  return hashedTag(tag);
 }
 
 /**
@@ -205,7 +260,7 @@ const APNS_TTL_S = 3_600;
 
 /**
  * The APNs request for a push. A notice is an alert that replaces the earlier one with the same
- * tag (apns-collapse-id, the Web Push topic). "resolved" has nothing to show: iOS can't take back a
+ * tag (apns-collapse-id). "resolved" has nothing to show: iOS can't take back a
  * delivered notice from an alert push, and an empty alert would show a blank banner. So it goes as a
  * background push that wakes the app, which then removes the notice with that tag. iOS may delay or
  * drop background pushes (and never delivers them after a force quit), so a stale notice can stay
@@ -309,9 +364,10 @@ export function createPushStore({
   maskText,
   locale,
   apns = null,
+  webTimeoutMs = WEB_PUSH_TIMEOUT_MS,
 }: {
   file: string;
-  /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push. */
+  /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push, or the project's site when that is local. */
   subject?: string;
   appUrl?: string;
   sender?: Sender;
@@ -323,6 +379,8 @@ export function createPushStore({
   locale?: () => string | null | undefined | Promise<string | null | undefined>;
   /** APNs for the native iPhone app; null (the default) when it is not configured. */
   apns?: ApnsSender | null;
+  /** The longest one browser's push service may hold up the next. */
+  webTimeoutMs?: number;
 }) {
   let state: PushState | null = null;
   let writes = Promise.resolve();
@@ -561,7 +619,7 @@ export function createPushStore({
 
   async function sendWeb(current: PushState, payload: PushPayload, onlyEndpoint?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
     if (!current.subscriptions.length) return { sent: 0, removed: 0, watching: 0 };
-    // The app's own address when nothing is configured: Apple refuses a localhost contact.
+    // The app's own address when nothing is configured, or the project's when even that is local.
     const vapidDetails = { subject: subject?.trim() || usableSubject(appUrl) || current.origin || FALLBACK_SUBJECT, publicKey: current.vapid.publicKey, privateKey: current.vapid.privateKey };
     let sent = 0;
     let skipped = 0;
@@ -583,15 +641,16 @@ export function createPushStore({
       }
       try {
         // The same topic as the "waiting" push it answers: a device that was offline gets only this one.
-        await sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: pushTopic(payload.tag) });
+        await within(webTimeoutMs, sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, timeout: webTimeoutMs, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: webPushTopic(payload.tag) }));
         sent += 1;
       } catch (failure) {
         const status = failure instanceof WebPushError ? failure.statusCode : 0;
         if (status === 404 || status === 410) {
           gone.add(subscription);
         } else {
-          error ??= status ? `HTTP ${status}` : (failure as Error).message;
-          console.error("push: send failed", status || (failure as Error).message);
+          const reason = pushFailureReason(failure);
+          error ??= reason;
+          console.error("push: send failed", reason);
         }
       }
     }
@@ -677,6 +736,9 @@ type ShellThread = {
   status: string;
   activityRunStatus?: string | null;
   pendingRuntimeRequest?: unknown;
+  pendingRuntimeRequests?: unknown;
+  pendingQuestionRequestIds?: unknown;
+  pendingRequestCount?: unknown;
   archivedAt?: string | null;
   snoozedUntil?: string | null;
   lineage?: { rootThreadId?: string | null; parentThreadId?: string | null; relationshipToParent?: string | null; sideChat?: boolean; workflowStep?: boolean } | null;
@@ -687,7 +749,7 @@ type ShellThread = {
 };
 
 /** The newest visible item of a thread, as the app's own preview reports it. */
-export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string }; pass?: true; pendingCard?: { id: string; type: string } };
+export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string }; pass?: true; pendingCard?: { id: string; type: string }; pendingRequestIds?: string[] };
 
 /** What became of a draft that no longer waits, in the words its card uses; null while it still does. */
 function draftOutcome({ state, content }: ReviewedAction) {
@@ -715,11 +777,77 @@ type ShellEvent = {
 };
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const MAX_ANNOUNCED_PENDING_PER_THREAD = 64;
+const USER_FACING_REQUEST_KINDS = new Set([
+  "user_input",
+  "command",
+  "file-change",
+  "file_change",
+  "file-read",
+  "file_read",
+  "permission",
+  "mcp-elicitation",
+  "mcp_elicitation",
+  "approval",
+  "secret",
+  "auth_refresh",
+]);
+
+function isUserFacingPendingShellRequest(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const req = value as { kind?: unknown; status?: unknown; responseCapability?: { type?: unknown } | null };
+  if (req.status !== undefined && req.status !== "pending") return false;
+  if (req.responseCapability?.type === "not_resumable") return false;
+  return typeof req.kind !== "string" || !req.kind || USER_FACING_REQUEST_KINDS.has(req.kind);
+}
 
 /** The request a waiting thread asks about, so its notice opens on that card. */
 function pendingRequestId(thread: ShellThread): string | null {
   const request = thread.pendingRuntimeRequest;
-  return typeof request === "object" && request !== null && "id" in request && typeof request.id === "string" ? request.id : null;
+  if (!isUserFacingPendingShellRequest(request)) return null;
+  return typeof request === "object" && request !== null && "id" in request && typeof request.id === "string" && request.id ? request.id : null;
+}
+
+/** All user-facing pending request ids reported by a shell thread, deduplicated in order. */
+function pendingRequestIds(thread: ShellThread | undefined): string[] {
+  if (!thread || thread.archivedAt) return [];
+  const ids: string[] = [];
+  const add = (id: unknown) => {
+    if (typeof id === "string" && id && !ids.includes(id)) ids.push(id);
+  };
+  add(pendingRequestId(thread));
+  if (Array.isArray(thread.pendingRuntimeRequests)) {
+    for (const item of thread.pendingRuntimeRequests) {
+      if (isUserFacingPendingShellRequest(item) && "id" in (item as object)) add((item as { id?: unknown }).id);
+    }
+  }
+  if (Array.isArray(thread.pendingQuestionRequestIds)) {
+    for (const id of thread.pendingQuestionRequestIds) add(id);
+  }
+  return ids;
+}
+
+function hasPendingRequest(thread: ShellThread | undefined): boolean {
+  if (!thread || thread.archivedAt) return false;
+  return isUserFacingPendingShellRequest(thread.pendingRuntimeRequest) || pendingRequestIds(thread).length > 0;
+}
+
+function boundPendingSet(set: Set<string>, keep?: ReadonlySet<string>) {
+  while (set.size > MAX_ANNOUNCED_PENDING_PER_THREAD) {
+    let evicted = false;
+    for (const id of set) {
+      if (!keep?.has(id)) {
+        set.delete(id);
+        evicted = true;
+        break;
+      }
+    }
+    if (!evicted) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
 }
 
 /**
@@ -790,6 +918,23 @@ export function createPushNotifier({
   let failures = 0;
   const resolveLocale = async (): Promise<string> => (locale ? (await Promise.resolve(locale()).catch(() => "en")) ?? "en" : "en");
   const previous = new Map<string, ShellThread>();
+  /** Pending request IDs already seen/announced per waiting thread, cleared once all resolve. */
+  const announcedPending = new Map<string, Set<string>>();
+  /** Threads whose last notice was a sent `resolved`: closing them again is a no-op until they wait again. */
+  const closedNotices = new Set<string>();
+  /** Threads whose last notice was a sent question (not a card, which the shell never reports). */
+  const openQuestions = new Set<string>();
+  const noteWaiting = (threadId: string, card: boolean) => {
+    closedNotices.delete(threadId);
+    if (card) openQuestions.delete(threadId);
+    else openQuestions.add(threadId);
+  };
+  /** A thread that is gone keeps its notice state until the work already queued for it has used it. */
+  const forgetNotice = (threadId: string) => inOrder(threadId, async () => {
+    if (previous.has(threadId)) return;
+    closedNotices.delete(threadId);
+    openQuestions.delete(threadId);
+  });
   /** Tasks from T3's own subscription; empty until it answers, so no routine is invented. */
   let routineTasks: RoutineTask[] = [];
   /** The last routine notice per conversation, so an answer can close it after the wait is gone. */
@@ -814,6 +959,8 @@ export function createPushNotifier({
   let lastEventAt: number | null = null;
   const QUICK_RETRIES = 6;
   const stamp = () => now().toISOString();
+  let lastNoticeClock = 0;
+  const nextNoticeAt = () => (lastNoticeClock = Math.max(now().getTime(), lastNoticeClock + 1));
 
   const sideChat = (thread: ShellThread) => thread.lineage?.sideChat === true;
   const childThread = (thread: ShellThread) => sideChat(thread) || !!thread.lineage?.parentThreadId || thread.lineage?.relationshipToParent === "subagent" || thread.lineage?.workflowStep === true;
@@ -879,7 +1026,7 @@ export function createPushNotifier({
     return safe.slice(0, 140);
   }
 
-  async function sendRoutine(routine: RoutineMatch, thread: ShellThread, kind: "finished" | "waiting" | "failed", value?: PushPreview | null): Promise<void> {
+  async function sendRoutine(routine: RoutineMatch, thread: ShellThread, kind: "finished" | "waiting" | "failed", value?: PushPreview | null, options: { requestId?: string | null; renotify?: boolean; card?: boolean } = {}): Promise<void> {
     if (routine.bot.notifications === false) return;
     const loc = await resolveLocale();
     const waiting = kind === "waiting";
@@ -892,17 +1039,21 @@ export function createPushNotifier({
     if (routineThreads.size > 200) routineThreads.delete(routineThreads.keys().next().value!);
     // Presence names a conversation. A run in the Bot's chat is the Bot's own view, not a thread key.
     const threadView = thread.id === routine.bot.mainThreadId ? undefined : thread.id;
+    const targetRequestId = waiting ? (options.requestId ?? pendingRequestId(thread) ?? pendingRequestIds(thread)[0] ?? null) : null;
+    if (waiting) noteWaiting(thread.id, !!options.card);
     await send({
       // The Bot and the routine, so a lock-screen notice says which one needs the user.
       title: tr(loc, "push.routine.title", { bot: routine.bot.name, routine: routine.task.title }),
       body,
       tag: waiting ? waitingTag(routine.bot.slug, thread.id) : routineTag(routine.task.id),
-      url: appRouteUrl({ bot: routine.bot.slug, thread: thread.id, request: waiting ? pendingRequestId(thread) : null }),
+      url: appRouteUrl({ bot: routine.bot.slug, thread: thread.id, request: targetRequestId }),
       bot: routine.bot.slug,
       ...(threadView ? { thread: threadView } : {}),
       ...await botIdentity(routine.bot),
       timestamp: Date.parse(thread.updatedAt ?? "") || Date.now(),
+      ...(waiting ? { sentAt: nextNoticeAt() } : {}),
       kind,
+      ...(waiting && options.renotify ? { renotify: true } : {}),
     });
     log(`push: ${kind} ${routine.bot.slug} ${routine.task.id}`);
   }
@@ -962,7 +1113,7 @@ export function createPushNotifier({
     log(`push: dispatch_failed ${owner.slug} ${task.id}`);
   }
 
-  async function notify(thread: ShellThread, kind: "finished" | "waiting") {
+  async function notify(thread: ShellThread, kind: "finished" | "waiting", options: { requestId?: string | null; renotify?: boolean } = {}) {
     const owner = await ownerFor(thread);
     // Only a finished run needs the reply for its body; a wait needs the projection only when an
     // explicit routine preference could change the answer. No polling: previews are cached by stamp.
@@ -983,7 +1134,7 @@ export function createPushNotifier({
         log(`push: silent pass ${routine.bot.slug} ${routine.task.id}`);
         return;
       }
-      return sendRoutine(routine, thread, kind, value);
+      return sendRoutine(routine, thread, kind, value, { ...options, card: !!card });
     }
     if (!owner) return;
     const loc = await resolveLocale();
@@ -991,20 +1142,128 @@ export function createPushNotifier({
       ? completionBody(thread, value) ?? tr(loc, "push.bot.finished")
       : sideChat(thread) ? tr(loc, "push.bot.sideChatWaiting") : tr(loc, "push.bot.waiting");
     const waiting = kind === "waiting";
+    const targetRequestId = waiting ? (options.requestId ?? pendingRequestId(thread) ?? pendingRequestIds(thread)[0] ?? null) : null;
+    if (waiting) noteWaiting(thread.id, !!card);
     await send({
       title: owner.name,
       body,
       tag: waiting ? waitingTag(owner.slug, thread.id) : owner.slug,
       // A wait opens its conversation on the card that asks; a completion opens the Bot's chat.
-      url: waiting ? appRouteUrl({ bot: owner.slug, thread: thread.id, request: pendingRequestId(thread) }) : appRouteUrl({ bot: owner.slug }),
+      url: waiting ? appRouteUrl({ bot: owner.slug, thread: thread.id, request: targetRequestId }) : appRouteUrl({ bot: owner.slug }),
       bot: owner.slug,
       // A side chat is a conversation of its own; the Bot's chat is the Bot's view.
       ...(waiting && thread.id !== owner.mainThreadId ? { thread: thread.id } : {}),
       ...await botIdentity(owner),
       timestamp: Date.parse(thread.updatedAt ?? "") || Date.now(),
+      ...(waiting ? { sentAt: nextNoticeAt() } : {}),
       kind,
+      ...(waiting && options.renotify ? { renotify: true } : {}),
     });
     log(`push: ${kind} ${owner.slug}`);
+  }
+
+  /** Seed all currently pending user-facing request IDs from a projection at startup without alerting. */
+  async function seedPendingFromPreview(startupThread: ShellThread) {
+    if (!preview) return;
+    // If a live update already superseded the startup shell, let that update's path handle it instead of swallowing new IDs.
+    if (previous.get(startupThread.id) !== startupThread) return;
+    if (!hasPendingRequest(startupThread)) return;
+    if (!(await ownerFor(startupThread)) && !routineCandidate(startupThread)) return;
+    const value = await preview(startupThread.id, startupThread.updatedAt ?? null).catch(() => null);
+    if (previous.get(startupThread.id) !== startupThread) return;
+    if (!Array.isArray(value?.pendingRequestIds)) return;
+    const previewIds = value.pendingRequestIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+    const seen = announcedPending.get(startupThread.id) ?? new Set(pendingRequestIds(startupThread));
+    for (const id of previewIds) seen.add(id);
+    boundPendingSet(seen, new Set(pendingRequestIds(startupThread)));
+    announcedPending.set(startupThread.id, seen);
+  }
+
+  /**
+   * When a waiting thread updates without exposing new IDs directly on the shell (higher
+   * `pendingRequestCount` or a moved `updatedAt`), check the stamp-cached projection preview so
+   * genuine newly arrived user requests notify while automatic tool calls stay quiet.
+   */
+  async function notifyIfNewPendingFromPreview(thread: ShellThread, fallbackOnMissing: boolean) {
+    const beforeRead = previous.get(thread.id);
+    if (!beforeRead || (!hasPendingRequest(beforeRead) && !(announcedPending.get(thread.id)?.size)) || beforeRead.archivedAt) return;
+    if (beforeRead.snoozedUntil && Date.parse(beforeRead.snoozedUntil) > now().getTime()) return;
+    // Skip threads that cannot notify anyway so unrelated threads never trigger projection reads.
+    if (!(await ownerFor(beforeRead)) && !routineCandidate(beforeRead)) return;
+    const value = preview ? await preview(thread.id, thread.updatedAt ?? null).catch(() => null) : null;
+    // Revalidate after the async read: the thread may have resolved, archived, or been removed meanwhile.
+    const latest = previous.get(thread.id);
+    if (!latest || (!hasPendingRequest(latest) && !(announcedPending.get(thread.id)?.size)) || latest.archivedAt) return;
+    if (latest.snoozedUntil && Date.parse(latest.snoozedUntil) > now().getTime()) return;
+    if (Array.isArray(value?.pendingRequestIds)) {
+      const previewIds = value.pendingRequestIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+      const currentShellIds = pendingRequestIds(latest);
+      const prior = announcedPending.get(thread.id) ?? new Set(currentShellIds);
+      const unseen = previewIds.filter((id) => !prior.has(id));
+      // Prune resolved IDs using the authoritative projection set while keeping current shell IDs, capped to 64.
+      const reconciled = new Set([...currentShellIds, ...previewIds]);
+      boundPendingSet(reconciled, new Set(currentShellIds));
+      if (reconciled.size > 0) announcedPending.set(thread.id, reconciled);
+      // A wait the shell has since cleared stays tracked: the update that cleared it still has to close its notice.
+      else if (hasPendingRequest(latest)) announcedPending.delete(thread.id);
+      if (!unseen.length) return;
+      await notify(latest, "waiting", { requestId: unseen.at(-1)!, renotify: true });
+      return;
+    }
+    if (fallbackOnMissing) {
+      await notify(latest, "waiting", { requestId: pendingRequestId(latest), renotify: true });
+    }
+  }
+
+  /**
+   * When the shell cleared its primary request while still reporting a positive `pendingRequestCount`,
+   * verify via projection preview whether any user-facing request remains before emitting `resolved`.
+   * Returns whether nothing is waiting any more.
+   */
+  async function reconcilePendingOrResolve(thread: ShellThread): Promise<boolean> {
+    const value = preview ? await preview(thread.id, thread.updatedAt ?? null).catch(() => null) : null;
+    const latest = previous.get(thread.id);
+    if (!latest) {
+      announcedPending.delete(thread.id);
+      await resolve(thread);
+      return false;
+    }
+    if (latest.archivedAt) {
+      announcedPending.delete(thread.id);
+      await resolve(latest);
+      return false;
+    }
+    if (hasPendingRequest(latest)) return false;
+    const latestCount = typeof latest.pendingRequestCount === "number" ? latest.pendingRequestCount : 0;
+    if (latest !== thread && latestCount === 0) {
+      // Everything was answered during the read, so what it found is out of date.
+      announcedPending.delete(thread.id);
+      await resolve(latest);
+      return true;
+    }
+    if (Array.isArray(value?.pendingRequestIds)) {
+      const previewIds = value.pendingRequestIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+      if (previewIds.length > 0) {
+        const prior = announcedPending.get(thread.id) ?? new Set<string>();
+        const unseen = previewIds.filter((id) => !prior.has(id));
+        const kept = new Set(previewIds);
+        boundPendingSet(kept);
+        announcedPending.set(thread.id, kept);
+        if (unseen.length > 0 && !(latest.snoozedUntil && Date.parse(latest.snoozedUntil) > now().getTime())) {
+          await notify(latest, "waiting", { requestId: unseen.at(-1)!, renotify: true });
+        }
+        return false;
+      }
+      // Authoritative empty projection set: safe to resolve.
+      announcedPending.delete(thread.id);
+      await resolve(latest);
+      return true;
+    }
+    // Preview read failed/unavailable while a positive count still indicates a possible wait: keep waiting instead of falsely resolving.
+    if (latestCount > 0) return false;
+    announcedPending.delete(thread.id);
+    await resolve(latest);
+    return true;
   }
 
   /** A routine run ended in a provider failure; only an explicit per-routine choice speaks up. */
@@ -1029,6 +1288,7 @@ export function createPushNotifier({
 
   /** The request was answered, here or on another device: close its notification everywhere. */
   async function resolve(thread: ShellThread) {
+    if (closedNotices.has(thread.id)) return;
     const cached = routineThreads.get(thread.id);
     // A restarted process has no tag cache. The run's own message still names the routine, so one
     // focused projection read recovers the exact tag; a manual turn yields no routine and no notice.
@@ -1060,8 +1320,12 @@ export function createPushNotifier({
       ...(thread.id !== owner.mainThreadId ? { thread: thread.id } : {}),
       // The "Answered" a browser may be left with is still this Bot's.
       ...await botIdentity(owner),
+      timestamp: now().getTime(),
+      sentAt: nextNoticeAt(),
       kind: "resolved",
     });
+    closedNotices.add(thread.id);
+    openQuestions.delete(thread.id);
     log(`push: resolved ${owner.slug}`);
   }
 
@@ -1118,28 +1382,52 @@ export function createPushNotifier({
       droppedAt = null;
       seeded = true;
       let caughtUp = 0;
+      const startupPreviewSeeds: ShellThread[] = [];
       for (const thread of event.snapshot?.threads ?? []) {
         if (typeof thread?.id !== "string") continue;
         const before = previous.get(thread.id);
         if (before) caughtUp += transition(before, thread, undefined, since !== null);
         else if (since !== null) caughtUp += arrived(thread, since);
+        else {
+          const ids = pendingRequestIds(thread);
+          if (ids.length) {
+            announcedPending.set(thread.id, new Set(ids));
+            if (preview && typeof thread.pendingRequestCount === "number" && thread.pendingRequestCount > ids.length) {
+              startupPreviewSeeds.push(thread);
+            }
+          } else {
+            announcedPending.delete(thread.id);
+          }
+        }
       }
       previous.clear();
       for (const thread of event.snapshot?.threads ?? []) if (typeof thread?.id === "string") previous.set(thread.id, thread);
+      for (const id of [...announcedPending.keys()]) if (!previous.has(id)) announcedPending.delete(id);
+      for (const id of [...closedNotices, ...openQuestions]) if (!previous.has(id)) forgetNotice(id);
+      for (const thread of startupPreviewSeeds) inOrder(thread.id, () => seedPendingFromPreview(thread));
       if (since !== null) gap = { ms: now().getTime() - since, notices: caughtUp };
       return;
     }
     if (event.kind === "thread.removed" && typeof event.threadId === "string") {
       const before = previous.get(event.threadId);
+      const hadTracked = (announcedPending.get(event.threadId)?.size ?? 0) > 0;
       previous.delete(event.threadId);
-      if (before?.pendingRuntimeRequest && !before.archivedAt) inOrder(before.id, () => resolve(before));
+      announcedPending.delete(event.threadId);
+      if (before && !before.archivedAt && (hasPendingRequest(before) || hadTracked)) {
+        inOrder(before.id, () => resolve(before));
+      }
+      forgetNotice(event.threadId);
       return;
     }
     if (event.kind !== "thread.updated" || !event.thread || typeof event.thread.id !== "string") return;
     const next = event.thread;
     const before = previous.get(next.id);
     previous.set(next.id, next);
-    if (!before) return;
+    if (!before) {
+      const ids = pendingRequestIds(next);
+      if (ids.length) announcedPending.set(next.id, new Set(ids));
+      return;
+    }
     transition(before, next, event.location);
   }
 
@@ -1152,22 +1440,102 @@ export function createPushNotifier({
   function transition(before: ShellThread, next: ShellThread, location?: string, catchUp = false): number {
     let queued = 0;
     const archived = location === "archive" || !!next.archivedAt;
-    // In a gap, one request can be answered and the next one asked: both are pending, with other ids.
-    const beforeId = pendingRequestId(before);
-    const replaced = catchUp && !!beforeId && !!next.pendingRuntimeRequest && beforeId !== pendingRequestId(next);
+    const beforeIds = pendingRequestIds(before);
+    const nextIds = archived ? [] : pendingRequestIds(next);
+    const trackedPending = (announcedPending.get(next.id)?.size ?? 0) > 0;
+    const hadPending = hasPendingRequest(before) || (!before.archivedAt && trackedPending);
+    const hasPending = !archived && hasPendingRequest(next);
+
+    let seen = announcedPending.get(next.id);
+    if (hadPending && beforeIds.length > 0) {
+      if (!seen) {
+        seen = new Set(beforeIds);
+        announcedPending.set(next.id, seen);
+      } else {
+        for (const id of beforeIds) seen.add(id);
+      }
+    }
+
+    const newIds = hasPending ? nextIds.filter((id) => !seen?.has(id)) : [];
+    const anyBeforeStillPending = beforeIds.length > 0 && beforeIds.some((id) => nextIds.includes(id));
+    const nextCount = typeof next.pendingRequestCount === "number" ? next.pendingRequestCount : null;
+    const morePendingThanShellIds = nextCount !== null && nextCount > nextIds.length;
+    // In a gap, one request can be answered and the next one asked: close the old notice first
+    // only when no earlier request can still be waiting behind a multi-request count.
+    const catchUpReplaced = catchUp && hadPending && hasPending && !anyBeforeStillPending && !morePendingThanShellIds && newIds.length > 0;
+    const nowStatus = next.activityRunStatus ?? next.status;
+    const snoozed = !!next.snoozedUntil && Date.parse(next.snoozedUntil) > now().getTime();
+    const ranAgain = catchUp && !!next.latestRunStartedAt && next.latestRunStartedAt !== before.latestRunStartedAt;
+    const wasActive = ACTIVE.has(before.activityRunStatus ?? before.status) || ranAgain;
+
     // Before the archive and snooze guards: an answered (or archived) request's notice is stale either way.
-    if (before.pendingRuntimeRequest && !before.archivedAt && (!next.pendingRuntimeRequest || archived || replaced)) {
+    if (hadPending && (!hasPending || archived || catchUpReplaced)) {
+      if (!hasPending && !archived && nextCount !== null && nextCount > 0) {
+        if (preview) {
+          inOrder(next.id, async () => {
+            // The run may have ended in this same update. That is news only once nothing is waiting.
+            if (!(await reconcilePendingOrResolve(next)) || !wasActive || snoozed) return;
+            // Queued, not awaited: a close queued during the read must go first, or it would close the card this run may end on.
+            inOrder(next.id, async () => {
+              // What happened to the thread since matters more than the run that ended.
+              const latest = previous.get(next.id);
+              if (!latest || latest.archivedAt || hasPendingRequest(latest) || announcedPending.get(next.id)?.size || openQuestions.has(next.id)) return;
+              if (latest.snoozedUntil && Date.parse(latest.snoozedUntil) > now().getTime()) return;
+              if (nowStatus === "completed") await notify(next, "finished");
+              else if (nowStatus === "failed" && !sideChat(next)) await notifyFailed(next);
+            });
+          });
+          queued += 1;
+          return queued;
+        }
+        if (!ACTIVE.has(nowStatus) || nowStatus === "waiting") return queued;
+      }
+      if (!hasPending || archived) announcedPending.delete(next.id);
+      else announcedPending.set(next.id, new Set(nextIds));
       inOrder(next.id, () => resolve(next));
       queued += 1;
     }
+    else if (!hasPending && !(nextCount ?? 0) && (openQuestions.has(next.id) || queues.has(next.id))) {
+      // Nothing is waiting, though no request is tracked: an older read may have untracked a question whose
+      // notice was still on its way. Whatever question notice is open by then is out of date.
+      inOrder(next.id, async () => {
+        const latest = previous.get(next.id);
+        if (openQuestions.has(next.id) && !(latest && hasPendingRequest(latest)) && !announcedPending.get(next.id)?.size) await resolve(next);
+      });
+    }
     if (archived) return queued;
-    if (next.snoozedUntil && Date.parse(next.snoozedUntil) > now().getTime()) return queued;
-    const ranAgain = catchUp && !!next.latestRunStartedAt && next.latestRunStartedAt !== before.latestRunStartedAt;
-    const wasActive = ACTIVE.has(before.activityRunStatus ?? before.status) || ranAgain;
-    const nowStatus = next.activityRunStatus ?? next.status;
-    if ((!before.pendingRuntimeRequest || replaced) && next.pendingRuntimeRequest) {
-      inOrder(next.id, () => notify(next, "waiting"));
-    } else if (wasActive && nowStatus === "completed" && !next.pendingRuntimeRequest) {
+    // Only a full `pendingRuntimeRequests` array matching `pendingRequestCount` is complete for all request types;
+    // `pendingQuestionRequestIds` only enumerates questions and must never evict non-question or projection-only waits.
+    const completeShellList = Array.isArray(next.pendingRuntimeRequests) && (nextCount === null || nextCount <= nextIds.length);
+    if (hasPending && nextIds.length > 0) {
+      if (!seen || catchUpReplaced || completeShellList) {
+        seen = new Set(nextIds);
+        announcedPending.set(next.id, seen);
+      } else {
+        for (const id of nextIds) seen.add(id);
+      }
+      boundPendingSet(seen, new Set(nextIds));
+    }
+    if (snoozed) return queued;
+    const hasUnseen = nextIds.length > 0 ? newIds.length > 0 : !hadPending;
+    if (hasPending && (hasUnseen || catchUpReplaced)) {
+      const targetRequestId = newIds.at(-1) ?? nextIds.at(-1) ?? pendingRequestId(next);
+      const renotify = hadPending && !catchUpReplaced;
+      inOrder(next.id, () => notify(next, "waiting", { requestId: targetRequestId, renotify }));
+    } else if (hadPending && hasPending) {
+      const beforeCount = typeof before.pendingRequestCount === "number" ? before.pendingRequestCount : Math.max(1, beforeIds.length);
+      const countIncreased = nextCount !== null && nextCount > beforeCount;
+      const updatedWhileWaiting = !completeShellList && !!next.updatedAt && next.updatedAt !== before.updatedAt;
+      if (!countIncreased && !updatedWhileWaiting) return queued;
+      const canTrustCountWithoutPreview = countIncreased && (!ACTIVE.has(nowStatus) || nowStatus === "waiting");
+      if (preview) {
+        inOrder(next.id, () => notifyIfNewPendingFromPreview(next, canTrustCountWithoutPreview));
+      } else if (canTrustCountWithoutPreview) {
+        inOrder(next.id, () => notify(next, "waiting", { requestId: pendingRequestId(next), renotify: true }));
+      } else {
+        return queued;
+      }
+    } else if (wasActive && nowStatus === "completed" && !hasPending) {
       // A side chat speaks only if it ended on a card (notify checks).
       inOrder(next.id, () => notify(next, "finished"));
     } else if (!sideChat(next) && wasActive && nowStatus === "failed") {
@@ -1187,8 +1555,10 @@ export function createPushNotifier({
     if (thread.archivedAt || (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > now().getTime())) return 0;
     const after = (value: string | null | undefined) => !!value && Date.parse(value) >= since;
     const nowStatus = thread.activityRunStatus ?? thread.status;
-    if (thread.pendingRuntimeRequest && after(thread.updatedAt)) {
-      inOrder(thread.id, () => notify(thread, "waiting"));
+    const ids = pendingRequestIds(thread);
+    if (ids.length) announcedPending.set(thread.id, new Set(ids));
+    if (hasPendingRequest(thread) && after(thread.updatedAt)) {
+      inOrder(thread.id, () => notify(thread, "waiting", { requestId: ids.at(-1) ?? pendingRequestId(thread) }));
       return 1;
     }
     if (nowStatus === "completed" && after(thread.latestRunStartedAt ?? thread.latestRunRequestedAt)) {

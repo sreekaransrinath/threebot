@@ -933,15 +933,30 @@ export async function switchVersion(
     log?: (line: string) => void;
   },
 ): Promise<SwitchResult> {
+  // A restart that throws must not leave an unchecked version selected: it rolls back like one that never answers.
+  // try/catch rather than .catch(): a restart that throws before returning its promise counts too.
+  const restartFailure = async () => {
+    try {
+      await restart();
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
   await activate(versionDir, home);
   log(`Switched to ${version}`);
-  await restart();
-  log(`Restarted on ${version}; waiting for it to answer`);
-  if (await healthy(version)) return { ok: true, removed: await prune(home) };
-  log(`${version} didn't answer; rolling back`);
+  const failed = await restartFailure();
+  if (failed === null) {
+    log(`Restarted on ${version}; waiting for it to answer`);
+    if (await healthy(version)) return { ok: true, removed: await prune(home) };
+    log(`${version} didn't answer; rolling back`);
+  } else {
+    log(`Couldn't restart on ${version} (${failed}); rolling back`);
+  }
   const back = await rollback(home);
-  await restart();
-  return { ok: false, back, backHealthy: await healthy(null) };
+  const backFailed = await restartFailure();
+  if (backFailed !== null) log(`Couldn't restart on ${path.basename(back)} (${backFailed})`);
+  return { ok: false, back, backHealthy: backFailed === null && await healthy(null) };
 }
 
 export const channelFor = (version: string): ReleaseChannel =>

@@ -99,6 +99,22 @@ test("a stream that never sends the sources falls back to the snapshot and never
   assert.equal(config?.shellOlderSettled, true);
 });
 
+test("a snapshot without a provider list stays malformed on both stream paths, with no raw sources in it", async () => {
+  for (const malformed of [{}, { providers: null }, { providers: "none" }, { providers: { codex: {} } }]) {
+    const plays: Array<(emit: Emit) => void> = [
+      (emit) => emit({ type: "snapshot", config: { ...malformed, usageLimitSources: SOURCES } }),
+      (emit) => {
+        emit({ type: "snapshot", config: malformed });
+        emit({ type: "usageLimitSourcesUpdated", payload: { sources: SOURCES } });
+      },
+    ];
+    for (const play of plays) {
+      const { client } = fakeClient(play);
+      assert.deepEqual(await readConfigWithHubLimits(client), malformed);
+    }
+  }
+});
+
 test("legacy T3 without the config stream falls back to server.getConfig", async () => {
   // Older builds fail the subscription outright; others end it without a snapshot.
   for (const play of [

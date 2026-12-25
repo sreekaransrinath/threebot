@@ -126,13 +126,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationWillTerminate(_ notification: Notification) { host.stop() }
     private var notificationPermission = "default"
+    // Set once macOS has answered for notifications; until then the page keeps WebKit's own Notification.
+    private var notificationScriptEnabled = false
     // Which page notice owns each macOS request while avatars load; a reused tag replaces the earlier one.
     var notificationTracker = NotificationTracker()
     // Avatar loads by page notification id, with the generation and a text-only flush fallback.
     var avatarLoads: [String: (generation: UInt64, task: Task<Void, Never>, flushTextOnly: @MainActor () -> Void)] = [:]
     let notificationAvatars = NotificationAvatars()
     var window: NSWindow!
-    var webView: WKWebView!
+    var webView: MainWebView!
     var popupViews: [ObjectIdentifier: WKWebView] = [:]
     var documentWindows: [NSWindow] = []
     private var downloads: [ObjectIdentifier: WKDownload] = [:]
@@ -147,9 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         configuration.websiteDataStore = .default()
         // The Connect Apps popup must start from a user gesture.
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        webView = MainWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        webView.enableWindowDrag()
+        installUserScripts()
 
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
@@ -164,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.contentMinSize = NSSize(width: 360, height: 480)
         window.collectionBehavior = [.fullScreenPrimary]
         window.isReleasedWhenClosed = false
-        window.contentView = webView
+        show(webView)
         if !window.setFrameUsingName("ThreebotMainWindow") {
             window.center()
         }
@@ -183,6 +187,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             await refreshNotificationPermission()
             await startup()
         }
+    }
+
+    /// Shows one view in the main window.
+    func show(_ view: NSView) {
+        WindowContent.show(view, in: window)
+        if view === webView { window.makeFirstResponder(view) }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -205,14 +215,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func applyNotificationPermission(_ permission: String) {
-        let controller = webView.configuration.userContentController
-        if permission != notificationPermission || controller.userScripts.isEmpty {
+        if permission != notificationPermission || !notificationScriptEnabled {
             notificationPermission = permission
-            controller.removeAllUserScripts()
-            let source = notificationScript.replacingOccurrences(of: "__PERMISSION__", with: permission)
-            controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            notificationScriptEnabled = true
+            installUserScripts()
         }
         webView.evaluateJavaScript("window.__threebotNotifications?.setPermission(\"\(permission)\")")
+    }
+
+    /// Replaces every page script at once, so a notification permission change or a server switch
+    /// never drops the desktop flag. Also runs for a bare `swift run` binary, which has no notifications.
+    func installUserScripts() {
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.addUserScript(webView.windowDragScript(gateway: gateway))
+        controller.addUserScript(WKUserScript(source: DesktopShell.flagScript(gateway: gateway), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        guard notificationScriptEnabled else { return }
+        let source = notificationScript.replacingOccurrences(of: "__PERMISSION__", with: notificationPermission)
+        controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
@@ -412,6 +432,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Threebot", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        let settings = appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(.separator())
         addHostMenu(to: appMenu)
         appMenu.addItem(withTitle: "Hide Threebot", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -461,6 +484,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         menu.addItem(windowItem)
         NSApp.mainMenu = menu
         NSApp.windowsMenu = windowMenu
+    }
+
+    /// The page answers Cmd+, itself while its shortcuts are on; otherwise the key reaches this menu.
+    /// Either way Settings opens in the Threebot page, never in another site's sign-in page.
+    @objc func openSettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        guard webView.window === window, let page = webView.url, isSameOrigin(page) else {
+            NSSound.beep()
+            return
+        }
+        Task {
+            let handled = try? await webView.evaluateJavaScript(DesktopShell.openSettingsScript) as? Bool
+            if handled != true { NSSound.beep() }
+        }
     }
 
     @objc private func reloadPage() {

@@ -27,6 +27,7 @@ const bundle = await buildOnce({
       export { Sidebar } from ${JSON.stringify(`${src}components/Sidebar.tsx`)};
       export { WorkPage } from ${JSON.stringify(`${src}components/Work.tsx`)};
       export { WorkRows, useWorkOverview } from ${JSON.stringify(`${src}components/useWorkOverview.ts`)};
+      export { linkedThreadPendingCount } from ${JSON.stringify(`${src}components/useLinkedWorkRequests.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { loadPendingDrafts } from ${JSON.stringify(`${src}store/pendingDrafts.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
@@ -35,7 +36,7 @@ const bundle = await buildOnce({
 const dir = await mkdtemp(join(tmpdir(), "bot-needs-you-"));
 const file = join(dir, "entry.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, Sidebar, WorkPage, WorkRows, useWorkOverview, useApp, loadPendingDrafts, t3 } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, Sidebar, WorkPage, WorkRows, useWorkOverview, linkedThreadPendingCount, useApp, loadPendingDrafts, t3 } = await import(pathToFileURL(file).href);
 after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(dir, { recursive: true, force: true }); });
 
 const now = new Date().toISOString();
@@ -454,4 +455,151 @@ test("a draft waiting in the store counts in the sidebar, unless its Bot's chat 
     assert.match(await show({ bots: away, machines: machine("direct"), pendingDrafts: [draft("one", "studio"), draft("old")] }), /Needs you · 1/);
     assert.doesNotMatch(await show({ machines: machine("linked") }), /Needs you/);
   } finally { useApp.setState({ pendingDrafts: [], machines: null }); }
+});
+
+test("Work shows a pending count indicator only when multiple requests wait on a thread, and renders every card inline", async () => {
+  const makeQuestion = (index: number) => ({
+    id: `q-${index}`,
+    threadId: "main",
+    runId: "run",
+    ordinal: index,
+    status: "completed",
+    responseMode: "message",
+    title: null,
+    type: "user_input_request",
+    requestId: `req-${index}`,
+    questions: [{ id: `c-${index}`, question: `Work question ${index}?`, options: [{ label: `Answer ${index}`, value: `a-${index}` }] }],
+    startedAt: null,
+    completedAt: null,
+    updatedAt: now,
+    parentItemId: null,
+  });
+  const makeReq = (index: number, status = "pending") => ({ id: `req-${index}`, kind: "user_input", status, responseCapability: { type: "message" } });
+  const shellMain = {
+    id: "main", projectId: "project", title: "Main chat", status: "running", activeRunId: "run", latestRunId: "run",
+    pendingRuntimeRequest: { id: "req-1", kind: "user_input", blocking: false }, archivedAt: null, lastVisitedAt: null,
+    latestVisibleMessage: null, latestUserMessageAt: null, modelSelection: { instanceId: "x", model: "x" }, runtimeMode: "auto",
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "main" }, createdAt: now, updatedAt: now,
+  };
+  useApp.setState({
+    bots: { lab: bot },
+    connection: "closed",
+    threads: { main: shellMain },
+    threadData: {
+      main: {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: { "q-1": makeQuestion(1), "q-2": makeQuestion(2), "q-3": makeQuestion(3) },
+        requests: { "req-1": makeReq(1), "req-2": makeReq(2), "req-3": makeReq(3) },
+      },
+    },
+  });
+  const LiveWork = () => h(WorkRows.Provider, { value: useWorkOverview(true) }, h(WorkPage, {}));
+  await act(async () => root.render(h(LiveWork)));
+  assert.equal(document.querySelector("[data-work-pending-count]")?.getAttribute("data-work-pending-count"), "3");
+  assert.match(document.querySelector("[data-work-pending-count]")?.textContent ?? "", /3 waiting for you/);
+  assert.equal(document.querySelector("[data-pending-cards]")?.getAttribute("data-pending-cards"), "3");
+  assert.match(host.textContent, /Work question 1\?.*Work question 2\?.*Work question 3\?/s);
+
+  // Resolving two questions leaves one card and drops the multi-request count indicator.
+  await act(async () => {
+    useApp.setState({
+      threadData: {
+        main: {
+          loaded: true,
+          stale: false,
+          runs: {},
+          subagents: {},
+          items: { "q-1": makeQuestion(1), "q-2": makeQuestion(2), "q-3": makeQuestion(3) },
+          requests: { "req-1": makeReq(1, "resolved"), "req-2": makeReq(2, "resolved"), "req-3": makeReq(3, "pending") },
+        },
+      },
+    });
+  });
+  assert.equal(document.querySelector("[data-work-pending-count]"), null, "single-request rows stay uncluttered");
+  assert.equal(document.querySelector("[data-pending-cards]")?.getAttribute("data-pending-cards"), "1");
+  assert.match(host.textContent, /Work question 3\?/);
+
+  // Linked-thread Work rows also display multi-request counts cleanly.
+  await render(WorkPage, {}, [
+    { id: "environment:remote:t1", bot, title: "Remote task", inApp: true, group: "needs", status: "Needs you", request: { kind: "linked", count: 3 }, at: now, startedAt: null, endedAt: null },
+  ]);
+  assert.equal(document.querySelector("[data-work-pending-count]")?.getAttribute("data-work-pending-count"), "3");
+  assert.match(host.textContent, /3 waiting for you/);
+  assert.match(host.textContent, /Respond in T3 Code/);
+
+  // Polling helper counts multiple pendingQuestionRequestIds without counting automatic running tool calls.
+  assert.equal(linkedThreadPendingCount({ threadId: "t1", title: "T", status: "running", itemCount: 1, activeRunId: "r", pendingQuestionRequestIds: ["q1", "q2", "q3"], pendingRequestCount: 4, updatedAt: now }), 3);
+  assert.equal(linkedThreadPendingCount({ threadId: "t1", title: "T", status: "running", itemCount: 1, activeRunId: "r", pendingQuestionRequestIds: [], pendingRequestCount: 1, updatedAt: now }), 0);
+  assert.equal(linkedThreadPendingCount({ threadId: "t1", title: "T", status: "running", itemCount: 1, activeRunId: "r", pendingQuestionRequestIds: ["q1", "q2"], pendingRuntimeRequest: { id: "apr-1", kind: "command" }, updatedAt: now }), 3);
+
+  // Partial projection (shell knows req-1 & req-2, loaded items only have req-1): keeps count=2 and shows unmatched fallback.
+  useApp.setState({
+    bots: { lab: bot },
+    connection: "closed",
+    threads: { main: { ...shellMain, pendingRuntimeRequest: { id: "req-1", kind: "user_input", blocking: false }, pendingQuestionRequestIds: ["req-1", "req-2"] } },
+    threadData: {
+      main: {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: { "q-1": makeQuestion(1) },
+        requests: { "req-1": makeReq(1), "req-2": makeReq(2) },
+      },
+    },
+  });
+  await act(async () => root.render(h(LiveWork)));
+  assert.equal(document.querySelector("[data-work-pending-count]")?.getAttribute("data-work-pending-count"), "2");
+  assert.equal(document.querySelector("[data-pending-unmatched]")?.getAttribute("data-pending-unmatched"), "1");
+
+  // Pending question in loaded projection still surfaces a Needs you row even if shell is idle with no run and cleared pendingRuntimeRequest.
+  useApp.setState({
+    bots: { lab: bot },
+    connection: "closed",
+    threads: { main: { ...shellMain, status: "idle", activeRunId: null, latestRunId: null, pendingRuntimeRequest: null, pendingQuestionRequestIds: undefined } },
+    threadData: {
+      main: {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: { "q-2": makeQuestion(2) },
+        requests: { "req-2": makeReq(2) },
+      },
+    },
+  });
+  await act(async () => root.render(h(LiveWork)));
+  assert.equal(document.querySelector("[data-work-status]")?.getAttribute("data-work-status"), "Needs you");
+  assert.match(host.textContent, /Work question 2\?/);
+
+  // Releasing/closing the thread stream marks cached projection as streamClosed so projection-only requests do not stay stuck in Needs you.
+  await act(async () => {
+    useApp.setState((s) => ({
+      threadData: { ...s.threadData, main: { ...s.threadData.main, streamClosed: true } },
+    }));
+  });
+  assert.equal(document.querySelector("[data-work-status]")?.getAttribute("data-work-status"), "Idle");
+
+  // Stale shell listing 3 pending questions while loaded projection authoritatively resolved 2 shows count=1 (uncluttered), not 3.
+  useApp.setState({
+    bots: { lab: bot },
+    connection: "closed",
+    threads: { main: { ...shellMain, pendingRuntimeRequest: { id: "req-1", kind: "user_input", blocking: false }, pendingQuestionRequestIds: ["req-1", "req-2", "req-3"] } },
+    threadData: {
+      main: {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: { "q-1": makeQuestion(1), "q-2": makeQuestion(2), "q-3": makeQuestion(3) },
+        requests: { "req-1": makeReq(1, "resolved"), "req-2": makeReq(2, "resolved"), "req-3": makeReq(3, "pending") },
+      },
+    },
+  });
+  await act(async () => root.render(h(LiveWork)));
+  assert.equal(document.querySelector("[data-work-pending-count]"), null, "resolved requests in projection are not restored from stale shell count");
+  assert.equal(document.querySelector("[data-pending-cards]")?.getAttribute("data-pending-cards"), "1");
 });

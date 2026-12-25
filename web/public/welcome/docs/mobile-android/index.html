@@ -111,7 +111,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -213,6 +214,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -236,6 +238,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
     <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/" aria-current="page">Mobile Setup — Android</a>
@@ -268,7 +271,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/mobile-android.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -302,7 +305,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <ol><li>From Chrome, Photos, Files, YouTube, Gmail, or any other Android app, tap <strong>Share</strong>.</li><li>Select <strong>Threebot</strong> from the share targets.</li><li>Threebot&#39;s service worker caches the shared payload (title, text, URL, and up to <strong>10 files, up to 100 MB per file</strong>) locally in the Cache API and opens <code>/?share=&lt;id&gt;</code>.</li><li>Choose which <strong>Bot</strong> (or Room) should receive the share, optionally add instructions, and tap <strong>Send</strong>.</li></ol>
 <p>Supported shared file types include images, videos, audio, plain text, PDFs, JSON, ZIP archives, and Word/Excel/PowerPoint documents.</p>
 <h2 id="5-remote-access-phone-oauth-on-android">5. Remote Access &amp; Phone OAuth on Android</h2>
-<ul><li><strong>Tailscale (<code>*.ts.net</code>):</strong> Install the Tailscale Android app, sign in to your tailnet, and enable the VPN toggle. Open <code>https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net</code> (or your <code>svc:threebot</code> failover address) in Chrome and install the WebAPK. Tailscale Serve authenticates your account automatically.</li><li><strong>Cloudflare Access:</strong> Sign in with Google inside Chrome or the WebAPK. Set a long session duration (e.g., 1 month) in Cloudflare Zero Trust to avoid frequent re-authentication.</li><li><strong>MCP OAuth PKCE on Android:</strong> When signing in to an OAuth MCP server (Claude/Codex) from Android, approving in Chrome redirects to <code>http://127.0.0.1:&lt;port&gt;/...</code> and shows <strong>This site can&#39;t be reached</strong> (expected, since the callback server lives on your T3 Code host). Copy the full failed URL from Chrome&#39;s address bar, switch back to Threebot&#39;s sign-in dialog, paste it, and submit to finish the PKCE exchange securely on the host.</li></ul>
+<ul><li><strong>Tailscale (<code>*.ts.net</code>):</strong> Install the Tailscale Android app, sign in to your tailnet, and enable the VPN toggle. Open <code>https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net</code> (or your <code>svc:threebot</code> failover address) in Chrome and install the WebAPK. Tailscale Serve identifies you by your tailnet account; if you set a Threebot password, you also sign in with it on each device.</li><li><strong>Cloudflare Access:</strong> Sign in with Google inside Chrome or the WebAPK. Set a long session duration (e.g., 1 month) in Cloudflare Zero Trust to avoid frequent re-authentication.</li><li><strong>MCP OAuth PKCE on Android:</strong> When signing in to an OAuth MCP server (Claude/Codex) from Android, approving in Chrome redirects to <code>http://127.0.0.1:&lt;port&gt;/...</code> and shows <strong>This site can&#39;t be reached</strong> (expected, since the callback server lives on your T3 Code host). Copy the full failed URL from Chrome&#39;s address bar, switch back to Threebot&#39;s sign-in dialog, paste it, and submit to finish the PKCE exchange securely on the host.</li></ul>
 <h2 id="6-native-android-app-beta">6. Native Android App (Beta)</h2>
 <p>The beta app opens your Threebot gateway in its own window, with the same Bots and web app you use in Chrome plus a few native touches. It needs Android 8.0 or newer. Most people should stay with the Chrome WebAPK from Section 1 and try the beta only to help test it.</p>
 <div class="callout"><p><strong>Beta status:</strong> There is no Google Play release and no ready-to-install public APK. You can install a debug build from CI or build the app yourself. Release builds come out unsigned, and Android will not install them until a maintainer signs them.</p></div>

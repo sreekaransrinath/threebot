@@ -181,6 +181,46 @@ async function removeSubscription(): Promise<PushResult> {
   }
 }
 
+/**
+ * The Settings test: one push, to this device only. When none goes out, `reason` says why, with
+ * what the push service answered when the gateway passed it on. `removed` when the push service
+ * called the subscription gone: the gateway has forgotten it, and so has this browser.
+ */
+export async function sendTestPush(endpoint: string | undefined): Promise<PushResult & { removed?: true }> {
+  try {
+    const response = await fetch("/api/push/test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ endpoint }),
+    });
+    const body = await response.json().catch(() => null) as { sent?: unknown; removed?: unknown; error?: unknown } | null;
+    const said = typeof body?.error === "string" ? body.error : "";
+    if (!response.ok) return { ok: false, reason: said || `The gateway answered ${response.status}.` };
+    if (typeof body?.sent === "number" && body.sent > 0) return { ok: true };
+    if (said) return { ok: false, reason: `The test was not sent: ${said}` };
+    if (typeof body?.removed === "number" && body.removed > 0) {
+      await dropGoneSubscription(endpoint);
+      return { ok: false, removed: true, reason: "The push service no longer knows this device, so its subscription was removed. Turn push notifications on to register it again." };
+    }
+    return { ok: false, reason: "This device did not accept the test." };
+  } catch (error) {
+    return { ok: false, reason: reason(error) };
+  }
+}
+
+/**
+ * The browser lets go of the subscription its push service called gone, so turning push on makes a
+ * new one instead of registering the dead endpoint again. One the browser has rotated to since stays.
+ */
+async function dropGoneSubscription(endpoint: string | undefined): Promise<void> {
+  if (!endpoint || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  await exclusive(async () => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager.getSubscription();
+    if (subscription?.endpoint === endpoint) await subscription.unsubscribe();
+  }).catch(() => undefined);
+}
+
 // How often a device repeats what it is looking at. The gateway forgets the claim after 30 s
 // (WATCHING_MS in server/push.mts), so one lost report doesn't let a push through.
 const PRESENCE_MS = 12_000;

@@ -4,6 +4,7 @@ import { ChevronDown, Copy, Download, ExternalLink, Eye, EyeOff, FileUp, KeyRoun
 import { IconButton, Modal, Pill, Spinner, Switch } from "./ui";
 import { SettingsLoading } from "./SettingsParts";
 import { HelpTip } from "./HelpTip";
+import { ApplePasswords } from "./ApplePasswords";
 import { toast, useApp } from "../store";
 import { addressLines, contactSummary, exportUrl, siteDomain, siteUrl, vaultApi, vaultSourceApi, type ContactInput, type LoginInput, type OnePasswordVault, type PullCounts, type VaultContact, type VaultItem, type VaultLogin, type VaultSource } from "../lib/vault";
 import { parseVaultCsv, type CsvImport } from "../lib/vaultCsv";
@@ -137,6 +138,7 @@ export function VaultPane() {
       <div className="vault-boundary mt-4 text-[12px] leading-relaxed text-muted">
         Your Bots can fill website passwords without reading them. API tokens marked as readable and contact info are available to your Bots.
       </div>
+      <ApplePasswords items={items} />
       <div className="vault-exports mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
         <a href={exportUrl("login")} download className="inline-flex items-center gap-1 text-muted underline-offset-2 hover:text-fg hover:underline">
           <Download size={12} /> Export logins (CSV)
@@ -368,7 +370,7 @@ function repeated(values: string[] | undefined, primary: string | undefined): st
   return values?.length ? values : [primary ?? ""];
 }
 
-function RepeatedFields({ kind, values, onChange }: { kind: RepeatedField; values: string[]; onChange: (values: string[]) => void }) {
+function RepeatedFields({ kind, values, onChange, single }: { kind: RepeatedField; values: string[]; onChange: (values: string[]) => void; single?: boolean }) {
   const label = kind === "website" ? "Website" : kind === "phone" ? "Phone" : "Email";
   return <div className={`vault-repeated-fields vault-repeated-${kind}`}>
     {values.map((value, index) => <div key={index} className="vault-repeated-row">
@@ -380,7 +382,7 @@ function RepeatedFields({ kind, values, onChange }: { kind: RepeatedField; value
         <button type="button" className={kind === "website" ? "text-muted" : "text-danger"} onClick={() => onChange(values.filter((_, at) => at !== index))}>Remove</button>
       </div>}
     </div>)}
-    <button type="button" className="vault-add-field" disabled={values.length >= 20} onClick={() => onChange([...values, ""])}>{kind === "website" ? "Add website" : kind === "phone" ? "Add phone" : "Add email"}</button>
+    {!single && <button type="button" className="vault-add-field" disabled={values.length >= 20} onClick={() => onChange([...values, ""])}>{kind === "website" ? "Add website" : kind === "phone" ? "Add phone" : "Add email"}</button>}
   </div>;
 }
 
@@ -411,6 +413,9 @@ function EditDialog({ item, type, onClose }: { item: VaultItem | null; type?: "l
   const kind = item?.type ?? type ?? "login";
   const [login, setLogin] = useState<LoginInput>(() => (item?.type === "login" ? { title: item.title, website: item.website ?? "", websites: item.websites, username: item.username ?? "", hints: item.hints ?? "", botCanRead: item.botCanRead === true } : { website: "", username: "", password: "", hints: "", botCanRead: false }));
   const [password, setPassword] = useState("");
+  const [generate, setGenerate] = useState(false);
+  const [length, setLength] = useState("20");
+  const [symbols, setSymbols] = useState("!@#$%*-_?");
   const [contact, setContact] = useState<ContactInput>(() => {
     if (item?.type !== "contact") return { kind: "home" };
     const { id: _i, type: _t, createdAt: _c, updatedAt: _u, title: _ti, ...rest } = item;
@@ -421,13 +426,21 @@ function EditDialog({ item, type, onClose }: { item: VaultItem | null; type?: "l
   const domain = siteDomain(websites.find(value => value.trim()));
   const wasDomainTitle = item?.type === "login" && (item.title === item.domain || !item.title);
 
-  const canSave = kind === "login" ? Boolean(domain || login.title?.trim()) : Boolean(repeated(contact.emails, contact.email).some(value => value.trim()) || repeated(contact.phones, contact.phone).some(value => value.trim()) || contact.street?.trim());
+  const canGenerate = kind === "login" && !item && !login.botCanRead && !password && websites.length === 1;
+  const canSave = generate
+    ? canGenerate && Boolean(domain && login.username?.trim()) && Number.isInteger(Number(length)) && Number(length) >= 12 && Number(length) <= 64
+    : kind === "login" ? Boolean(domain || login.title?.trim()) : Boolean(repeated(contact.emails, contact.email).some(value => value.trim()) || repeated(contact.phones, contact.phone).some(value => value.trim()) || contact.street?.trim());
   const save = async () => {
     if (!canSave || busy) return;
     setBusy(true);
     try {
       let saved: VaultItem;
-      if (kind === "login") {
+      if (generate) {
+        saved = await vaultApi.generate({
+          website: websites[0].trim(), username: login.username!.trim(), title: login.title, hints: login.hints,
+          length: Number(length), symbols,
+        });
+      } else if (kind === "login") {
         const title = !login.title?.trim() || wasDomainTitle ? domain || login.title : login.title;
         const body: LoginInput = { ...login, title };
         if (!item || password) body.password = password;
@@ -459,7 +472,7 @@ function EditDialog({ item, type, onClose }: { item: VaultItem | null; type?: "l
             Cancel
           </Pill>
           <Pill onClick={save} disabled={!canSave || busy}>
-            {busy && <Spinner />} {kind === "login" ? "Save login" : "Save contact info"}
+            {busy && <Spinner />} {generate ? "Generate and save" : kind === "login" ? "Save login" : "Save contact info"}
           </Pill>
         </>
       }
@@ -474,26 +487,43 @@ function EditDialog({ item, type, onClose }: { item: VaultItem | null; type?: "l
           {kind === "login" ? (
             <>
               <Field label="Name"><input value={login.title ?? ""} onChange={(e) => setLogin({ ...login, title: e.target.value })} className={inputClass} /></Field>
-              <RepeatedFields kind="website" values={websites} onChange={websites => setLogin({ ...login, websites, website: websites[0] ?? "" })} />
+              <RepeatedFields kind="website" values={websites} single={generate} onChange={websites => setLogin({ ...login, websites, website: websites[0] ?? "" })} />
               <div className="vault-credentials">
               <Field label="Username or email">
                 <input value={login.username ?? ""} onChange={(e) => setLogin({ ...login, username: e.target.value })} autoComplete="off" className={inputClass} />
               </Field>
-              <Field label="Password">
+              {!generate && <Field label="Password">
                 <PasswordInput value={password} onChange={setPassword} placeholder={item?.type === "login" && item.hasPassword ? "Unchanged" : ""} />
-              </Field>
+              </Field>}
+              {canGenerate && <div className="px-3 pb-2 md:px-0 md:pb-0">
+                <button type="button" aria-pressed={generate} onClick={() => setGenerate(!generate)} className="inline-flex min-h-9 items-center gap-1.5 text-[13px] text-accent hover:underline">
+                  <KeyRound size={15} aria-hidden /> {generate ? "Enter a password instead" : "Generate password"}
+                </button>
+                {generate && <>
+                  <p className="mb-2 text-[12px] text-muted">Vault creates the password when you save. Enter one HTTPS site and a username. Saving here won’t register an account on the site.</p>
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] gap-2">
+                    <Field label="Length">
+                      <input type="number" min={12} max={64} required value={length} onChange={e => setLength(e.target.value)} className={inputClass} />
+                    </Field>
+                    <Field label="Allowed symbols">
+                      <input autoComplete="off" spellCheck={false} maxLength={32} value={symbols} onChange={e => setSymbols(e.target.value)} className={inputClass} />
+                    </Field>
+                  </div>
+                  <p className="mt-1 text-[12px] text-muted">Use 12–64 characters. Clear the symbols for letters and numbers only.</p>
+                </>}
+              </div>}
               </div>
               <Field label="Hints">
                 <textarea value={login.hints ?? ""} onChange={(e) => setLogin({ ...login, hints: e.target.value })} rows={2} className={clsx(inputClass, "h-auto resize-none py-2")} />
               </Field>
               <p className="vault-hints-helper">Tell Bot when to use this entry</p>
-              <div className="flex items-center gap-3 rounded-xl bg-card px-3 py-2.5">
+              {!generate && <div className="flex items-center gap-3 rounded-xl bg-card px-3 py-2.5">
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13.5px]">API token or key</span>
                   <span className="block text-[12px] text-muted">Bots can read it to call an API. Leave off for website passwords, which Bots only type into the sign-in page.</span>
                 </span>
                 <Switch checked={login.botCanRead === true} onChange={(v) => setLogin({ ...login, botCanRead: v })} label="API token or key" />
-              </div>
+              </div>}
 
             </>
           ) : (

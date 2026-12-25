@@ -161,6 +161,9 @@ struct SetupView: View {
     /// Connects or forgets; when the open gateway can't be told to stop notifications, asks whether
     /// to go ahead anyway.
     private func leave(_ action: Leave, anyway: Bool = false) async {
+        // An external open (tapped notification or `threebot://`) may have already dismissed Change
+        // Server before SwiftUI's `onDisappear` cancelled this task: do not switch gateways under it.
+        guard !Task.isCancelled, model.web == nil || model.isChangingServer else { return }
         let problem: String?
         switch action {
         case .connect(let origin): problem = await model.connect(origin, anyway: anyway)

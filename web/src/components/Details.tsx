@@ -6,20 +6,22 @@ import { Avatar } from "./Avatar";
 import { botRole } from "../lib/botRoles";
 import { subagentStatusKey, threadIdentity } from "../lib/threadFamily";
 import { IconButton, Menu, Pill, Spinner } from "./ui";
-import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
+import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, selectThread, setDetailsOpen, topicsOf, updateBot, useApp, useMyBrowserOn } from "../store";
+import { refreshRoutineRuns } from "../store/routineRuns";
 import type { Bot } from "../lib/types";
 import { appendPrompt } from "../lib/chatDrafts";
 import { taskForBot } from "../lib/routineAlerts";
 import { reportedRoutineRunStatus } from "../lib/routines";
 import { AvatarDialog, DetailsOverviewTab } from "./details/DetailsOverviewTab";
-import { RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
+import { DetailsRoutinesTab, RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
 import { RoutineHandoffHistory } from "./RoutineHandoffs";
 import { HANDOFF_ROUTINE_WAIT_MS } from "../lib/routineHandoffs";
 import { optionalView } from "./optionalView";
+import { MyBrowserAccess } from "./MyBrowser";
 import { useT } from "../i18n";
 
 export { scheduleText } from "../lib/routines";
-export { AvatarDialog, RoutineDetail, RoutineRow };
+export { AvatarDialog, DetailsRoutinesTab, RoutineDetail, RoutineRow };
 
 // Non-initial Details sub-pages and secondary tabs load on first visit instead of bloating the Details chunk.
 const SkillsView = optionalView(() => import("./SkillsView").then((module) => module.SkillsView));
@@ -44,8 +46,11 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
   useApp((s) => s.threadData);
   const width = useApp((s) => s.detailsWidth);
   const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
+  const myBrowserOn = useMyBrowserOn();
   const mainKey = botMainThreadKey(bot);
-  const identity = threadId ? threadIdentity(bot, threadId, threads) : bot;
+  const { keys: topicKeys } = useApp((s) => topicsOf(bot, s));
+  const identity = threadId ? threadIdentity(bot, threadId, threads, topicKeys) : bot;
+  const topic = !!threadId && topicKeys.has(threadId);
   // Beta → "Settle Bot threads in T3 Code" settles every quiet Bot, so on the main thread settled just means idle.
   const mainSettledByBeta = useApp((s) => s.settings?.beta?.settleBotThreads === true) && threadId === mainKey;
   const [showRoutines, setShowRoutines] = useState(false);
@@ -247,7 +252,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
             )}
             {role && <span className="mt-1 rounded-full bg-pill-soft px-2 py-0.5 text-[11px] text-muted">{role}</span>}
             {threadId && threads[threadId] && <p className="mt-1 text-[12px] text-muted">{t(subagentStatusKey(botThreadStatus(bot, threadId)))}{!mainSettledByBeta && threads[threadId]?.settledOverride === "settled" ? ` · ${t("threadFamily.settled")}` : ""}</p>}
-            {editing === "label" ? (
+            {topic ? <p className="mt-0.5 text-[13px] text-muted">{bot.name}</p> : editing === "label" ? (
               <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} placeholder={t("bots.details.addLabel")} className="mt-1 w-full bg-transparent text-center text-[13px] text-muted outline-none" />
             ) : (
               <button disabled={archived} onClick={() => { setEditing("label"); setDraft(bot.label ?? ""); }} className="mt-0.5 rounded-lg px-2 text-[13px] text-muted enabled:hover:bg-hover">
@@ -320,7 +325,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
             )}
             {tab === "library" && <DetailsLibraryTab bot={bot} loading={<div role="status" className="grid h-20 place-items-center text-muted"><Spinner size={16} /></div>} failed={<p role="alert" className="p-4 text-[13px] text-muted">{t("chat.needsConnection")}</p>} />}
             {tab === "instructions" && <DetailsInstructionsTab bot={bot} loading={<div role="status" className="grid h-20 place-items-center text-muted"><Spinner size={16} /></div>} failed={<p role="alert" className="p-4 text-[13px] text-muted">{t("chat.needsConnection")}</p>} />}
-            {tab === "computer" && <ComputerThumbnail key={bot.slug} bot={bot} loading={<div role="status" className="grid h-20 place-items-center text-muted"><Spinner size={16} /></div>} failed={<p role="alert" className="p-4 text-[13px] text-muted">{t("chat.needsConnection")}</p>} />}
+            {tab === "computer" && <><ComputerThumbnail key={bot.slug} bot={bot} loading={<div role="status" className="grid h-20 place-items-center text-muted"><Spinner size={16} /></div>} failed={<p role="alert" className="p-4 text-[13px] text-muted">{t("chat.needsConnection")}</p>} />{myBrowserOn && !archived && <MyBrowserAccess key={`my-browser:${bot.slug}`} bot={bot} />}</>}
             {tab === "memory" && <DetailsMemoryTab bot={bot} loading={<div role="status" className="grid h-20 place-items-center text-muted"><Spinner size={16} /></div>} failed={<p role="alert" className="p-4 text-[13px] text-muted">{t("chat.needsConnection")}</p>} />}
           </div>
         </div>

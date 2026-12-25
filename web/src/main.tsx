@@ -9,9 +9,11 @@ import { applyCorners } from "./lib/corners";
 import { keepFullscreen } from "./lib/fullscreen";
 import { trackAppViewport } from "./lib/appViewport";
 import { installHtmlRenderLinkGuard } from "./lib/htmlRenderLinkGuard";
+import { installNativeMenuEvents } from "./lib/nativeMenu";
 import { installNativeAndroidShare } from "./lib/nativeShare";
 import { ensurePushSubscription, startPushPresence } from "./lib/push";
-import { openAppLink, openDialog, useApp, watchedView } from "./store";
+import { checkShellVersion } from "./lib/staleShell";
+import { openAppLink, openDialog, openSettingsPane, useApp, watchedView } from "./store";
 
 applyCorners();
 trackAppViewport();
@@ -24,12 +26,8 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 keepFullscreen();
-// The native Mac menu can open this pane. A DOM event grants no access to native code.
-window.addEventListener("threebot:remote-access", (event) => {
-  event.preventDefault();
-  useApp.setState({ settingsPane: "access" });
-  openDialog("settings");
-});
+// The native Mac menu opens Settings (Cmd+,) and its Remote access pane.
+installNativeMenuEvents({ openSettings: () => openDialog("settings"), openSettingsPane });
 installNativeAndroidShare({ store: useApp, open: openDialog });
 
 if ("serviceWorker" in navigator && window.isSecureContext && !import.meta.env.DEV) {
@@ -40,10 +38,14 @@ if ("serviceWorker" in navigator && window.isSecureContext && !import.meta.env.D
     if (controller && next && controller !== next) window.setTimeout(() => window.location.reload(), 1500);
     controller = next;
   });
-  // Android resumes installed apps without a new page load, so check on every return.
+  // Android resumes installed apps without a new page load, so check on every return: the worker
+  // for a new build, and the gateway's version against the one this page loaded with.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void navigator.serviceWorker.getRegistration().then((registration) => registration?.update()).catch(() => {});
+    if (document.visibilityState !== "visible") return;
+    void navigator.serviceWorker.getRegistration().then((registration) => registration?.update()).catch(() => {});
+    void checkShellVersion();
   });
+  void checkShellVersion();
   window.addEventListener("load", () => {
     void navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, { scope: import.meta.env.BASE_URL, updateViaCache: "none" })
       .then(() => ensurePushSubscription())

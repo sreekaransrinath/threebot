@@ -98,6 +98,27 @@ export function createVaultRoutes({ vault, send, readBody, requireJson, onePassw
     requireJson(req);
     return send(res, 200, await vault.create(await readBody(req)));
   });
+  router.post("/api/vault/generate", guarded(async ({ req, res }) => {
+    requireJson(req);
+    return send(res, 200, await vault.generateLogin(await readBody(req)), NO_STORE);
+  }));
+  router.get("/api/vault/apple", async ({ res }) => send(res, 200, await vault.appleQueue(), NO_STORE));
+  router.put("/api/vault/apple", async ({ req, res }) => {
+    requireJson(req);
+    return send(res, 200, await vault.setApple((await readBody(req)).on === true), NO_STORE);
+  });
+  router.post("/api/vault/apple/export", guarded(async ({ req, res }) => {
+    requireJson(req);
+    const body = await readBody(req);
+    const csv = await vault.exportApple(body.items ?? body.ids);
+    console.log("vault: exported new logins for Apple Passwords");
+    return send(res, 200, csv, { ...NO_STORE, "content-type": "text/csv; charset=utf-8" });
+  }));
+  router.post("/api/vault/apple/done", guarded(async ({ req, res }) => {
+    requireJson(req);
+    const body = await readBody(req);
+    return send(res, 200, await vault.clearApple(body.items ?? body.ids), NO_STORE);
+  }));
   router.post("/api/vault/import", async ({ req, res }) => {
     requireJson(req);
     const body = await readBody(req, 8 << 20);

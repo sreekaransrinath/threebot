@@ -95,22 +95,6 @@
     flex-shrink: 0;
   }
 
-  .chat-composer .composer-model {
-    max-inline-size: 45%;
-  }
-
-  .chat-composer .composer-model > button {
-    min-inline-size: 0;
-    flex-shrink: 1;
-    overflow: hidden;
-  }
-
-  .chat-composer .composer-model > button > span {
-    min-inline-size: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   .chat-pending-attachment > button {
     display: grid;
   }
@@ -137,6 +121,14 @@
 .composer-reply { display: flex; align-items: center; gap: 8px; margin: 10px 10px 0; padding: 4px 8px 4px 12px; border: 1px solid var(--border-strong); border-radius: 999px; font-size: 14px; line-height: 20px; color: var(--fg-muted); }
 .composer-reply > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-reply > button { display: grid; flex: none; width: 24px; height: 24px; place-items: center; }
+.composer-suggestion {
+  display: flex; align-items: center; gap: 8px; width: calc(100% - 20px);
+  margin: 10px 10px 0; padding: 6px 12px;
+  border: 1px dashed var(--border-strong); border-radius: 999px;
+  font-size: 14px; line-height: 20px; color: var(--fg-faint); text-align: left;
+}
+.composer-suggestion > svg { flex: none; }
+.composer-suggestion > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-fresh { border-radius: 14px; }
 .composer-fresh > span { white-space: normal; }
 .composer-controls[data-expanded="true"] { flex-wrap: wrap; }

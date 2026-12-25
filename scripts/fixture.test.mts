@@ -7,12 +7,12 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ADOPT_REPO, createFixture, gatewayInvocation, smokeFixture } from './fixture.mts';
 import { FIXTURE_PAIRING_CODE, startFakeT3, type FixtureLink } from './fixture-t3.mts';
-import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_ICON_PNG, MCP_ICON_SVG, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
+import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_ICON_PNG, MCP_ICON_SVG, MCP_SIGN_IN_URL, SECRET_FIELDS, TOPIC_TITLES, fixtureReleases } from './fixture-scenarios.mts';
 import { tokenForBot } from '../server/bot-token.mts';
 import { T3Client } from '../server/t3rpc.mts';
 import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor.mts';
@@ -20,6 +20,9 @@ import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor
 // Projections, inspection bodies, bundles and RPC results are untyped JSON from the fixture
 // servers and the real gateway; the assertions below check their shape.
 type Json = any;
+
+// Each test has its own gateway, ports and temp folder, and mostly waits on them.
+describe('fixture', { concurrency: 4 }, () => {
 
 test('real built frontend and gateway persist selection/settings, proxy fixture RPC, reset and clean up', { timeout: 30000 }, async () => {
   const fixture = await createFixture();
@@ -1129,9 +1132,17 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     const repo = path.join(fixture.root, ADOPT_REPO);
     const gitEnv = { PATH: process.env.PATH, HOME: path.join(fixture.root, 'home'), GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: path.join(fixture.root, 'home', '.config') };
     const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: gitEnv });
-    const status = () => git('status', '--porcelain', '--untracked-files=all');
+    // The gateway also rewrites its files in the background, each through a temp file beside it that lives for milliseconds
+    // (writeAtomic in fs-safe.mts). Give one a moment to go; one that stays still fails.
+    const status = async () => {
+      for (let tries = 0; ; tries++) {
+        const now = git('status', '--porcelain', '--untracked-files=all');
+        if (tries === 20 || !/^(\?\? \S*\.\d+\.[0-9a-f]{12}\.tmp\n)+$/.test(now)) return now;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
     const read = (file: string) => readFile(path.join(repo, file), 'utf8');
-    const before = { status: status(), head: git('rev-parse', 'HEAD'), exclude: await read('.git/info/exclude'), claude: await read('CLAUDE.md'), agents: await read('AGENTS.md'), gitignore: await read('.gitignore') };
+    const before = { status: await status(), head: git('rev-parse', 'HEAD'), exclude: await read('.git/info/exclude'), claude: await read('CLAUDE.md'), agents: await read('AGENTS.md'), gitignore: await read('.gitignore') };
     assert.equal(before.status, '');
 
     const listed = await fixture.request('/api/adoptable-projects');
@@ -1141,7 +1152,7 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     const worktree = await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: 'thread-app-wt', name: 'App Keeper' });
     assert.equal(worktree.status, 400, 'a thread in another worktree would never read the Bot\'s files');
     assert.match(worktree.body.error, /separate worktree/);
-    assert.equal(status(), '', 'a refused adoption leaves nothing behind');
+    assert.equal(await status(), '', 'a refused adoption leaves nothing behind');
     const adopted = await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: 'thread-app-1', name: 'App Keeper', shape: 'sphere', color: 'teal' });
     assert.equal(adopted.status, 200, JSON.stringify(adopted.body));
     assert.equal(adopted.body.slug, 'app-keeper');
@@ -1169,7 +1180,7 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.equal(await read('CLAUDE.md'), before.claude);
     assert.equal(await read('AGENTS.md'), before.agents);
     assert.equal(await read('.gitignore'), before.gitignore);
-    assert.equal(status(), '', 'git status stays clean');
+    assert.equal(await status(), '', 'git status stays clean');
     assert.equal(git('rev-parse', 'HEAD'), before.head);
     const registry = JSON.parse(await readFile(path.join(fixture.root, 'bots', '.botapp', 'adopted.json'), 'utf8'));
     assert.deepEqual(registry.bots.map((b: Json) => [b.slug, b.path, b.environmentId, b.projectId]), [['app-keeper', repo, 'local', 'project-app']]);
@@ -1199,10 +1210,10 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     }
     assert.equal((await fixture.request('/api/instructions', 'PUT', { slug: 'app-keeper', text: 'stale', expectedRevision: instructions.body.revision })).status, 409);
     assert.equal(await read('AGENTS.md'), before.agents);
-    assert.equal(status(), '', 'git status stays clean');
+    assert.equal(await status(), '', 'git status stays clean');
     const t3projects = (await fixture.request('/t3/api/projects')).body.projects;
     assert.equal(t3projects.find((p: Json) => p.id === 'project-app').title, 'Sample App');
-    assert.equal(status(), '');
+    assert.equal(await status(), '');
     assert.deepEqual((await fixture.request('/api/adoptable-projects')).body.projects, []);
     assert.equal((await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', name: 'Again' })).status, 409);
     assert.equal((await fixture.request('/api/bots/app-keeper', 'DELETE')).status, 409, 'deleting never trashes the project');
@@ -1213,7 +1224,7 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.ok(!released.body.bots.some((b: Json) => b.slug === 'app-keeper'));
     for (const gone of ['.bot', 'CLAUDE.local.md', 'AGENTS.override.md', '.mcp.json', '.claude', '.codex', '.pi']) assert.equal(existsSync(path.join(repo, gone)), false, gone);
     assert.equal(await read('.git/info/exclude'), before.exclude);
-    assert.equal(status(), '');
+    assert.equal(await status(), '');
     assert.equal(git('rev-parse', 'HEAD'), before.head);
     assert.equal(await read('CLAUDE.md'), before.claude);
     assert.equal(await read('AGENTS.md'), before.agents);
@@ -1231,7 +1242,7 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     const still = await pngData(256, 256);
     for (const body of [{ avatarImage: still, avatarPetdex: await pngData(768, 96) }, { avatarPetdex: await pngData(768, 672) }]) {
       assert.equal((await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: null, name: 'App Keeper', ...body })).status, 400);
-      assert.equal(status(), '', 'a refused pet leaves nothing behind');
+      assert.equal(await status(), '', 'a refused pet leaves nothing behind');
     }
     const fresh = await fixture.request('/api/bots/adopt', 'POST', { projectId: 'project-app', threadId: null, name: 'App Keeper', shape: 'sphere', color: 'teal', avatarImage: still, avatarPetdex: await pngData(768, 672) });
     assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
@@ -1240,9 +1251,9 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.equal(petSheet.status, 200); assert.equal(petSheet.headers.get('content-type'), 'image/png');
     assert.equal((await fixture.request('/api/bots')).body.bots.find((b: Json) => b.slug === fresh.body.slug).avatarPetdex, fresh.body.avatarPetdex, 'and it is still there after a reload');
     assert.ok(fresh.body.mainThreadId && !['thread-app-1', 'thread-app-2'].includes(fresh.body.mainThreadId), 'a new main thread');
-    assert.equal(status(), '');
+    assert.equal(await status(), '');
     assert.equal((await fixture.request(`/api/bots/${fresh.body.slug}/release`, 'POST', {})).status, 200);
-    assert.equal(status(), '');
+    assert.equal(await status(), '');
     assert.equal(await read('.git/info/exclude'), before.exclude);
   } finally { await fixture.close(); }
 });
@@ -1649,4 +1660,35 @@ test('a Petdex avatar survives saving and reloading, and clearing removes it and
     const cleared = (await fixture.request('/api/bots')).body.bots.find((b: Json) => b.slug === bot);
     assert.deepEqual([cleared.avatarImage, cleared.avatarPetdex], [null, null]);
   } finally { await fixture.close(); }
+});
+
+test('topics scenario: Alpha lists its own conversations and nothing else from its project, with the gateway telling routine runs apart', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'topics' });
+  const rpc = new T3Client({ baseUrl: fixture.url + '/t3', token: 'fixture-only' });
+  try {
+    await bounded(rpc.connect());
+    const first = (tag: string) => bounded(new Promise<Json>((resolve) => { const handle = rpc.stream(tag, {}, (value) => { handle.cancel(); resolve(value); }); }));
+    const { threads } = (await first('orchestration.subscribeShell')).snapshot;
+    const { tasks } = await first('scheduledTasks.subscribe');
+    const alpha = (await fixture.request('/api/bots')).body.bots.find((bot: Json) => bot.slug === 'alpha');
+    const requireWeb = createRequire(new URL('../web/package.json', import.meta.url));
+    const { build } = await import(pathToFileURL(requireWeb.resolve('vite')).href);
+    const bundle = await build({ configFile: false, logLevel: 'silent', build: { ssr: fileURLToPath(new URL('../web/src/lib/topics.ts', import.meta.url)), write: false }, ssr: { noExternal: true } });
+    const { botTopics } = await import(`data:text/javascript;base64,${Buffer.from(bundle.output.find((output: Json) => output.type === 'chunk' && output.isEntry).code).toString('base64')}`);
+    const shells = Object.fromEntries(threads.map((thread: Json) => [thread.id, thread]));
+    const list = (origins: Record<string, boolean | null>) => botTopics(alpha, { threads: shells, tasks, rooms: {}, origins });
+    const { unchecked } = list({});
+    assert.deepEqual(unchecked.toSorted(), ['not-routine-replied', 'topic-brief'], 'named like the routine and written by the user: the gateway decides');
+    const previews = (await (await fetch(fixture.url + '/api/thread-previews', { method: 'POST', headers: { 'content-type': 'application/json', origin: fixture.url },
+      body: JSON.stringify({ stamps: Object.fromEntries(unchecked.map((id: string) => [id, 'a'])) }) })).json()).previews;
+    assert.ok(previews['not-routine-replied'].routineOrigin, 'a routine started it, though the user replied');
+    assert.equal(previews['topic-brief'].routineOrigin, undefined, 'the user started it');
+    const { topics } = list(Object.fromEntries(unchecked.map((id: string) => [id, !!previews[id]?.routineOrigin])));
+    assert.deepEqual(topics.map((topic: Json) => topic.thread.title), [...TOPIC_TITLES.open, ...TOPIC_TITLES.closed]);
+    assert.deepEqual(topics.filter((topic: Json) => topic.closed).map((topic: Json) => topic.thread.title), TOPIC_TITLES.closed);
+    const beta = (await fixture.request('/api/bots')).body.bots.find((bot: Json) => bot.slug === 'beta');
+    assert.deepEqual(botTopics(beta, { threads: shells, tasks, rooms: {}, origins: {} }).topics, [], 'Beta has none');
+  } finally { rpc.close(); await fixture.close(); }
+});
+
 });

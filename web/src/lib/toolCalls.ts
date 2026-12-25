@@ -1,6 +1,6 @@
 import { shortToolName } from "./botMessages";
 import type { TurnItem } from "./types";
-import { workspaceFileKind, workspaceFilePath, workspaceLinkPath } from "./workspaceLinks";
+import { hostPathKey, imageFile, workspaceFileKind } from "./workspaceLinks";
 
 export type ToolCallCategory = "read" | "edit" | "command" | "search" | "tool";
 
@@ -9,11 +9,12 @@ export type ToolCallInputField = { name: string; value: string };
 
 /**
  * An image the tool looked at or produced. `url` is a raster `data:image/...;base64` source;
- * `workspace` is a workspace-relative image path; `tool-output` is the Nth image T3 keeps for the item.
+ * `workspace` is a workspace-relative image path; `host` is one elsewhere on the Bot's machine, by absolute
+ * or `~/` path; `tool-output` is the Nth image T3 keeps for the item.
  */
 export type ToolCallImage =
   | { kind: "url"; src: string; alt: string }
-  | { kind: "workspace"; path: string; alt: string }
+  | { kind: "workspace" | "host"; path: string; alt: string }
   | { kind: "tool-output"; itemId: string; index: number; alt: string };
 
 export type ToolCallSummary = {
@@ -225,20 +226,91 @@ export function synthesizeUnifiedDiff(oldText: string, newText: string): string 
   return [`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`, ...diffBody].join("\n");
 }
 
+const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const GIT_META_RE = /^(?:(?:old|new|deleted file|new file) mode |(?:dis)?similarity index |(?:rename|copy) (?:from|to) )/;
+const APPLY_PATCH_FILE_RE = /^\*\*\* (?:Update|Add|Delete) File: /;
+
+/** Whether `--- `/`+++ ` lines at `at` name a file, rather than being a deleted `-- ` and an added `++ ` line. */
+function isFileHeader(raw: readonly string[], at: number, inBareHunk: boolean): boolean {
+  const from = raw[at];
+  const to = raw[at + 1];
+  if (!from.startsWith("--- ") || !to?.startsWith("+++ ")) return false;
+  if (/^--- (?:"?a\/|\/dev\/null)/.test(from) && /^\+\+\+ (?:"?b\/|\/dev\/null)/.test(to)) return true;
+  // Other paths need the file's first hunk right after them. A bare `@@` can also just continue the same file.
+  return (inBareHunk ? /^@@+ -\d/ : /^@@/).test(raw[at + 2] ?? "");
+}
+
 /** Parse a unified diff string into syntax-colored lines (stripping git file header boilerplate). */
 export function parseDiffLines(diff: string): DiffLine[] {
   if (!diff.trim()) return [];
   const raw = diff.replace(/\r\n/g, "\n").split("\n");
   if (raw.length > 1 && raw[raw.length - 1] === "") raw.pop();
   const lines: DiffLine[] = [];
-  for (const line of raw) {
-    if (line.startsWith("diff --git ") || line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
+  // Lines the current counted hunk still owes on each side. Until both sides run out, `--- ` and
+  // `+++ ` are content (a truncated counted hunk without a `diff --git` boundary is ambiguous).
+  let oldLeft = 0;
+  let newLeft = 0;
+  let inGitHeader = false;
+  let inBareHunk = false;
+  let inApplyPatch = false;
+  for (let i = 0; i < raw.length; i++) {
+    const line = raw[i];
+    if (line.startsWith("diff --git ")) {
+      oldLeft = newLeft = 0;
+      inGitHeader = true;
+      inBareHunk = false;
+      inApplyPatch = false;
       continue;
     }
-    if (line.startsWith("@@")) lines.push({ kind: "hunk", text: line });
-    else if (line.startsWith("+")) lines.push({ kind: "add", text: line });
-    else if (line.startsWith("-")) lines.push({ kind: "del", text: line });
-    else lines.push({ kind: "ctx", text: line });
+    if (inGitHeader) {
+      if (line.startsWith("index ")) continue;
+      if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+        inGitHeader = !line.startsWith("+++ ");
+        continue;
+      }
+      if (GIT_META_RE.test(line)) {
+        lines.push({ kind: "ctx", text: line });
+        continue;
+      }
+      inGitHeader = false;
+    }
+    if (line.startsWith("index ")) continue;
+    if (APPLY_PATCH_FILE_RE.test(line)) {
+      oldLeft = newLeft = 0;
+      inBareHunk = false;
+      inApplyPatch = true;
+      lines.push({ kind: "ctx", text: line });
+      continue;
+    }
+    if (line === "*** End Patch") {
+      inApplyPatch = false;
+      lines.push({ kind: "ctx", text: line });
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      const counts = HUNK_RE.exec(line);
+      oldLeft = counts ? Number(counts[1] ?? 1) : 0;
+      newLeft = counts ? Number(counts[2] ?? 1) : 0;
+      inBareHunk = !counts;
+      lines.push({ kind: "hunk", text: line });
+    } else if (line.startsWith("+")) {
+      newLeft--;
+      lines.push({ kind: "add", text: line });
+    } else if (line.startsWith("-")) {
+      if (!inApplyPatch && oldLeft <= 0 && newLeft <= 0 && isFileHeader(raw, i, inBareHunk)) {
+        i++;
+        continue;
+      }
+      oldLeft--;
+      lines.push({ kind: "del", text: line });
+    } else {
+      // "\ No newline at end of file" describes the line above it and belongs to neither side.
+      if (!line.startsWith("\\")) {
+        oldLeft--;
+        newLeft--;
+      }
+      lines.push({ kind: "ctx", text: line });
+    }
   }
   return lines;
 }
@@ -841,9 +913,6 @@ export function formatRawToolItem(source: unknown, limit = RAW_LOG_LIMIT): strin
   return text;
 }
 
-/** Alias for `formatRawToolItem`. */
-export const rawToolLog = formatRawToolItem;
-
 // ---------- images ----------
 
 const IMAGE_LIMIT = 8;
@@ -863,66 +932,37 @@ export function safeImageSrc(value: unknown): string | null {
   return DATA_IMAGE_RE.test(compact) ? compact : null;
 }
 
-function normalizeAbsoluteSegments(path: string): string[] | null {
-  if (!path.startsWith("/") || /[\\\x00-\x1f\x7f]/.test(path)) return null;
-  const parts: string[] = [];
-  for (const part of path.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (!parts.length) return null;
-      parts.pop();
-    } else {
-      parts.push(part);
-    }
-  }
-  return parts;
-}
-
-/**
- * Resolve a workspace-relative image path, or null when outside the workspace or not an image.
- * Literal filesystem paths preserve `#`, `?`, and `%`; only actual `file:` URLs go through URL link parsing.
- */
-function workspaceImagePath(path: string, workspaceRoot: string): string | null {
-  const normalized = path.trim();
-  if (!normalized || /[\\\x00-\x1f\x7f]/.test(normalized)) return null;
-  let rel: string | null = null;
-  if (/^file:/i.test(normalized)) {
-    rel = workspaceLinkPath(normalized, workspaceRoot);
-  } else if (normalized.startsWith("/")) {
-    if (!workspaceRoot.startsWith("/") || workspaceRoot === "/") return null;
-    const rootParts = normalizeAbsoluteSegments(workspaceRoot);
-    const absParts = normalizeAbsoluteSegments(normalized);
-    if (!rootParts?.length || !absParts || absParts.length <= rootParts.length) return null;
-    if (!rootParts.every((part, index) => part === absParts[index])) return null;
-    rel = workspaceFilePath(absParts.slice(rootParts.length).join("/"));
-  } else {
-    rel = workspaceFilePath(normalized.replace(/^\.\//, ""));
-  }
-  return rel && workspaceFileKind(rel) === "image" ? rel : null;
-}
-
 function imageAlt(name: string, index: number, total: number): string {
   return total > 1 ? `${name} image ${index + 1}` : `${name} image`;
 }
 
 function extractImages(item: TurnItem, workspaceRoot: string, readPath: string | undefined, name: string): ToolCallImage[] | undefined {
-  type Found = { kind: "url"; src: string } | { kind: "workspace"; path: string } | { kind: "tool-output"; index: number };
-  const found: Found[] = [];
+  type Found = { kind: "url"; src: string } | { kind: "workspace" | "host"; path: string } | { kind: "tool-output"; index: number };
+  // T3 serves the file itself for an image the tool viewed, and no output image for that item, even when its
+  // path is one we refuse (`../other/a.png`): a placeholder would wait for an image that never comes.
+  const viewedPath = typeof item.viewedImagePath === "string" ? item.viewedImagePath.trim() : "";
+  const viewed = imageFile(viewedPath, workspaceRoot);
+  const servesOutput = !viewed && workspaceFileKind(viewedPath) !== "image";
+  let found: Found[] = [];
   const seen = new Set<string>();
   const add = (image: Found) => {
-    if (found.length >= IMAGE_LIMIT) return;
-    const key = image.kind === "url" ? `u:${image.src.length}:${image.src.slice(0, 64)}:${image.src.slice(-64)}` : image.kind === "workspace" ? `w:${image.path}` : `t:${image.index}`;
+    if (found.length >= IMAGE_LIMIT || (image.kind === "tool-output" && !servesOutput)) return;
+    const key = image.kind === "url" ? `u:${image.src.length}:${image.src.slice(0, 64)}:${image.src.slice(-64)}` : image.kind === "tool-output" ? `t:${image.index}` : `f:${hostPathKey(image.kind === "workspace" ? `${workspaceRoot}/${image.path}` : image.path)}`;
     if (seen.has(key)) return;
     seen.add(key);
     found.push(image);
+  };
+  const addFile = (value: unknown) => {
+    const file = typeof value === "string" ? imageFile(value, workspaceRoot) : null;
+    if (file) add(file);
   };
   const addReference = (value: unknown) => {
     if (typeof value !== "string" || !value.trim()) return;
     const src = safeImageSrc(value);
     if (src) return add({ kind: "url", src });
-    if (/^[a-z][a-z\d+.-]*:/i.test(value.trim()) && !/^file:/i.test(value.trim())) return;
-    const path = workspaceImagePath(value, workspaceRoot);
-    if (path) add({ kind: "workspace", path });
+    // A drive (`C:\`) is a Windows path, not a URL scheme.
+    if (/^[a-z][a-z\d+.-]*:/i.test(value.trim()) && !/^(file:|[a-z]:[\\/])/i.test(value.trim())) return;
+    addFile(value);
   };
   // An image block T3 keeps for the item: draw its bytes when present, else ask T3 for the Nth image.
   const addBlock = (value: unknown, index: number) => {
@@ -961,7 +1001,9 @@ function extractImages(item: TurnItem, workspaceRoot: string, readPath: string |
   }
 
   const output = asRecord(item.output);
-  const input = asRecord(item.input);
+  // The input names the viewed image again, maybe in another spelling (`~/a.png` for `/home/me/a.png`, or Pi's
+  // `@../a.png` for `../a.png`), so it never stands in for a viewed path, least of all a refused one.
+  const input = viewedPath ? null : asRecord(item.input);
   for (const value of [
     item.imageUrl,
     item.image_url,
@@ -985,9 +1027,7 @@ function extractImages(item: TurnItem, workspaceRoot: string, readPath: string |
     addReference(value);
   }
   for (const value of [output?.path, output?.filePath, output?.file_path, input?.path, input?.filePath, input?.file_path]) {
-    if (typeof value !== "string") continue;
-    const path = workspaceImagePath(value, workspaceRoot);
-    if (path) add({ kind: "workspace", path });
+    addFile(value);
   }
   for (const list of [item.attachments, output?.attachments, item.images, output?.images]) {
     if (!Array.isArray(list)) continue;
@@ -1005,21 +1045,17 @@ function extractImages(item: TurnItem, workspaceRoot: string, readPath: string |
     }
   }
 
-  if (typeof item.viewedImagePath === "string" && item.viewedImagePath) {
-    const path = workspaceImagePath(item.viewedImagePath, workspaceRoot);
-    add(path ? { kind: "workspace", path } : { kind: "tool-output", index: 0 });
-  }
-  if (readPath) {
-    const path = workspaceImagePath(readPath, workspaceRoot);
-    if (path) add({ kind: "workspace", path });
-  }
+  if (viewed) add(viewed);
+  else if (!viewedPath) addFile(readPath);
 
+  // The item's own picture already shows what a path elsewhere on the machine names.
+  if (found.some((image) => image.kind === "url" || image.kind === "tool-output")) found = found.filter((image) => image.kind !== "host");
   if (!found.length) return undefined;
   return found.map((image, index): ToolCallImage => {
     const alt = imageAlt(name, index, found.length);
     if (image.kind === "url") return { kind: "url", src: image.src, alt };
-    if (image.kind === "workspace") return { kind: "workspace", path: image.path, alt: image.path.split("/").at(-1) ?? alt };
-    return { kind: "tool-output", itemId: item.id, index: image.index, alt };
+    if (image.kind === "tool-output") return { kind: "tool-output", itemId: item.id, index: image.index, alt };
+    return { kind: image.kind, path: image.path, alt: image.path.split(/[\\/]/).at(-1) ?? alt };
   });
 }
 

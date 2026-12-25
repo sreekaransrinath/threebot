@@ -4,30 +4,34 @@ import { checkDestination, dispatchMessage } from "../lib/messageDelivery";
 import { isRetryableStatus, UploadError, uploadFileWithProgress, type UploadTaskContext } from "../lib/uploadQueue";
 import { revokeAssetHandles } from "../lib/assetCopies";
 import { deleteThreadSnapshots } from "../lib/fileSnapshots";
-import { isDrawingJob } from "../lib/avatarDrawing";
 import { isWorkflowStep, listedThreads } from "../lib/workflowSteps";
 import { chatOnScreen, threadNeedsRead } from "../lib/notificationDots";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { hasLocalDraft } from "../lib/chatDrafts";
-import { canStartSideChat, isArchivedBot, isSideChat, sideChatsOf, sideChatTitle } from "../lib/sideChats";
+import { canStartSideChat, isArchivedBot, isDrawingJob, isSideChat, sideChatsOf, sideChatTitle } from "../lib/sideChats";
 import {
   dispatchThread, environmentHttp, environmentPrefix, environmentT3, t3, t3http, threadClient, threadKey,
-  threadTarget, uuid, type StreamHandle, type ThreadTarget,
+  threadTarget, uuid, type StreamHandle,
 } from "../lib/t3";
 import { threadGroupsSetting } from "../lib/threadGroups";
 import { createStreamHub } from "../lib/streamHub";
 import { forgetRecords, readView, ROOM_VIEW_BYTES, writeView } from "../lib/threadCache";
 import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
+import { parseProviderUsageLimits } from "../../../shared/usage.mts";
 import { setLiveThreads, shellWithCard } from "../lib/t3Cards";
 import { createTurnItemBatcher } from "../lib/turnItemBatch";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, RuntimeRequest, Subagent, ThreadShell, TurnItem } from "../lib/types";
-import { parseProviderUsageLimits } from "../../../shared/usage.mts";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botMainThreadKey, botReferenceKey, schedulePreviews } from "./botsSlice";
+import { chatBelow, readNavigation } from "../lib/navigation";
 import { linkedOnly } from "./authSlice";
 import { toast } from "./uiSlice";
-import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItems, scopedShell } from "./threadHelpers";
-import { closeAnsweredNotifications, closeThreadNotices, completionNotification, notifyIfNeeded, requestNotificationPermission, watchedView } from "./threadNotifications";
+import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItemsWithRetained, scopedShell } from "./threadHelpers";
+import {
+  clearThreadPendingRequests, closeAnsweredNotifications, closeThreadNotices, completionNotification,
+  notifyIfNeeded, notifyRuntimeRequestUpdated, reconcileThreadStreamClosed, requestNotificationPermission,
+  seedShellPendingRequests, seedThreadPendingRequests, setLiveNotificationThreads, watchedView,
+} from "./threadNotifications";
 import {
   acceptHandoffRequest, answerFeedbackRequest, answerLinkRequest, answerQuestion, answerSecret,
   assetUrl, declineHandoffRequest, dismissQuestion, listFiles, readFile, respondRequest,
@@ -183,11 +187,13 @@ export function subscribeShell() {
         set((s) => ({ projects: { ...s.projects, ...Object.fromEntries(snap.projects.map((p: ProjectShell) => [p.id, p])) } }));
         return;
       }
+      const listed = listedThreads(snap.threads as ThreadShell[]);
       set((s) => ({
         projects: { ...s.projects, ...Object.fromEntries(snap.projects.map((p: ProjectShell) => [p.id, p])) },
         // This machine's snapshot says nothing about another machine's threads: a live remote shell stream's stay.
-        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => remoteShellLive(threadTarget(id).environmentId) || storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listedThreads(snap.threads as ThreadShell[]).map((t) => [t.id, t])) },
+        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => remoteShellLive(threadTarget(id).environmentId) || storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listed.map((t) => [t.id, t])) },
       }));
+      seedShellPendingRequests(listed);
       schedulePreviews();
       closeAnsweredNotifications();
     } else if (it.kind === "project.updated") {
@@ -201,6 +207,7 @@ export function subscribeShell() {
     } else if (it.kind === "thread.updated") {
       if (isWorkflowStep(it.thread)) return;
       if (it.location === "archive") {
+        clearThreadPendingRequests(it.thread.id);
         closeThreadNotices(it.thread.id);
         queueMicrotask(closeAnsweredNotifications);
         set((s) => ({ archivedThreads: { ...s.archivedThreads, [it.thread.id]: it.thread }, threads: { ...s.threads, [it.thread.id]: it.thread } }));
@@ -212,6 +219,7 @@ export function subscribeShell() {
       notifyIfNeeded(prev, it.thread);
     } else if (it.kind === "thread.removed") {
       forgetThreadCopy([it.threadId]);
+      clearThreadPendingRequests(it.threadId);
       closeThreadNotices(it.threadId);
       queueMicrotask(closeAnsweredNotifications);
       set((s) => {
@@ -310,29 +318,36 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
       const p = it.projection;
       if (p.thread) p.thread = scopedShell(p.thread, target.environmentId);
       if (p.thread) set((s) => ({ threads: { ...s.threads, [p.thread.id]: { ...s.threads[p.thread.id], ...p.thread } } }));
+      const { items, offWindowItemIds } = projectionItemsWithRetained(p);
       patchThread(threadId, () => ({
-        items: projectionItems(p),
+        items,
         runs: Object.fromEntries((p.runs ?? []).map((r: Run) => [r.id, r])),
         requests: Object.fromEntries((p.runtimeRequests ?? []).map((r: RuntimeRequest) => [r.id, r])),
         subagents: Object.fromEntries((p.subagents ?? []).map((agent: Subagent) => [agent.id, agent])),
         loaded: true,
         loadError: false,
         stale: false,
+        streamClosed: false,
         historyCursor: it.hasMoreHistory ? it.historyCursor ?? null : null,
         hasMoreHistory: it.hasMoreHistory === true && typeof it.historyCursor === "string",
+        ...(offWindowItemIds.length ? { offWindowItemIds } : {}),
       }));
       if (typeof it.snapshotSequence === "number") threadSequences.set(threadId, it.snapshotSequence);
       snapshotGenerations.set(threadId, (snapshotGenerations.get(threadId) ?? 0) + 1);
       if (it.hasMoreHistory === true) completeThreads.delete(threadId); else completeThreads.add(threadId);
+      seedThreadPendingRequests(threadId, p.runtimeRequests);
       if (p.subagents?.length) void loadThreadFamily(threadId);
     } else if (it.kind === "synchronized") {
-      patchThread(threadId, (d) => ({ ...d, loaded: true, loadError: false }));
+      patchThread(threadId, (d) => ({ ...d, loaded: true, loadError: false, stale: false, streamClosed: false }));
     } else if (it.kind === "event") {
       if (typeof it.sequence === "number" && it.sequence > (threadSequences.get(threadId) ?? -1)) threadSequences.set(threadId, it.sequence);
       const ev = it.event;
       if (ev.type === "turn-item.updated") queueItem(threadId, ev.payload);
       else if (ev.type === "run.created" || ev.type === "run.updated") patchThread(threadId, (d) => ({ ...d, runs: { ...d.runs, [ev.payload.id]: ev.payload } }));
-      else if (ev.type === "runtime-request.updated") patchThread(threadId, (d) => ({ ...d, requests: { ...d.requests, [ev.payload.id]: ev.payload } }));
+      else if (ev.type === "runtime-request.updated") {
+        patchThread(threadId, (d) => ({ ...d, requests: { ...d.requests, [ev.payload.id]: ev.payload } }));
+        notifyRuntimeRequestUpdated(threadId, ev.payload);
+      }
       else if (ev.type === "subagent.updated") {
         patchThread(threadId, (d) => {
           const next = { ...d.subagents?.[ev.payload.id], ...ev.payload };
@@ -379,6 +394,7 @@ async function saveThread(threadId: string) {
     items: Object.values(data.items ?? {}), runs: Object.values(data.runs ?? {}),
     requests: Object.values(data.requests ?? {}), subagents: Object.values(data.subagents ?? {}),
     historyCursor: data.historyCursor ?? null, hasMoreHistory: data.hasMoreHistory === true,
+    ...(data.offWindowItemIds?.length ? { offWindowItemIds: data.offWindowItemIds } : {}),
   }, storeShared.roomThreads.has(threadId) ? ROOM_VIEW_BYTES : undefined, storeShared.roomOfThread.has(threadId) ? `room:${storeShared.roomOfThread.get(threadId)}` : undefined);
 }
 
@@ -401,12 +417,16 @@ async function hydrateThread(threadId: string, generation: number) {
   }
   if (get().threadData[threadId]?.loaded || streamGenerations.get(threadId) !== generation || storeShared.forgottenThreads.has(threadId)) return;
   if (view.thread && !get().threads[view.thread.id]) set((s) => ({ threads: { ...s.threads, [view.thread!.id]: view.thread! } }));
+  const offWindowItemIds = Array.isArray(view.offWindowItemIds)
+    ? view.offWindowItemIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
   patchThread(threadId, (data) => data.loaded ? data : {
     items: Object.fromEntries(view.items.flatMap((item) => item && typeof item.id === "string" ? [[item.id, item] as const] : [])),
     runs: Object.fromEntries(view.runs.flatMap((run) => run && typeof run.id === "string" ? [[run.id, run] as const] : [])),
     requests: Object.fromEntries(view.requests.flatMap((request) => request && typeof request.id === "string" ? [[request.id, request] as const] : [])),
     subagents: Object.fromEntries(view.subagents.flatMap((agent) => agent && typeof agent.id === "string" ? [[agent.id, agent] as const] : [])),
     loaded: true, stale: true, copyChecked: true, historyCursor: view.historyCursor, hasMoreHistory: view.hasMoreHistory,
+    ...(offWindowItemIds.length ? { offWindowItemIds } : {}),
   });
 }
 
@@ -426,7 +446,16 @@ export async function loadOlderMessages(threadId: string): Promise<boolean> {
       return item && typeof item.id === "string" ? [[item.id, item]] : [];
     }));
     if (page.hasMoreHistory !== true) completeThreads.add(threadId);
-    patchThread(threadId, (d) => ({ ...d, items: { ...older, ...d.items }, historyCursor: page.nextCursor ?? null, hasMoreHistory: page.hasMoreHistory === true && typeof page.nextCursor === "string" }));
+    patchThread(threadId, (d) => {
+      const remainingOffWindow = d.offWindowItemIds?.filter((id) => !(id in older));
+      return {
+        ...d,
+        items: { ...older, ...d.items },
+        historyCursor: page.nextCursor ?? null,
+        hasMoreHistory: page.hasMoreHistory === true && typeof page.nextCursor === "string",
+        ...(remainingOffWindow?.length ? { offWindowItemIds: remainingOffWindow } : { offWindowItemIds: undefined }),
+      };
+    });
     return Object.keys(older).length > 0;
   } catch (error) {
     toast(error instanceof Error ? error.message : "Couldn't load earlier messages");
@@ -455,9 +484,22 @@ export function watchThread(threadId: string, bounded = true) {
   }
   return () => {
     // A failed prefetch's subscription is dropped and may be replaced: never release another one.
-    if (threadSubs.get(threadId) === mine && mine.refs <= 1) flushThreadItems();
+    const releasingLast = threadSubs.get(threadId) === mine && mine.refs <= 1;
+    if (releasingLast) {
+      flushThreadItems();
+      if (get().threadData[threadId]?.loaded) patchThread(threadId, (d) => (d.streamClosed ? d : { ...d, streamClosed: true }));
+    }
     lease.release();
+    if (releasingLast) reconcileThreadStreamClosed(threadId);
   };
+}
+
+/** Whether a thread's stored projection is still backed by an open live stream (not disconnected or closed). */
+export function isThreadProjectionFresh(threadId: string) {
+  if (get().threadData[threadId]?.streamClosed) return false;
+  const sub = threadSubs.get(threadId);
+  if (!sub) return true;
+  return typeof sub.handle.live === "function" ? sub.handle.live() : true;
 }
 
 // Hovering or touching a Bot opens its conversation stream early, so the click finds it painted.
@@ -465,6 +507,11 @@ export function watchThread(threadId: string, bounded = true) {
 export const PREFETCH_HOLD_MS = 15_000;
 // A thread's loaded items say what waits only while its stream is open; after that, the gateway's preview does.
 setLiveThreads((key) => threadSubs.has(key));
+setLiveNotificationThreads((key) => {
+  const sub = threadSubs.get(key);
+  if (!sub) return false;
+  return typeof sub.handle.live === "function" ? sub.handle.live() : true;
+});
 
 /** Warm a Bot's main conversation before it is opened. Returns whether a prefetch started. */
 export function prefetchBotThread(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): boolean {
@@ -481,15 +528,29 @@ export function prefetchBotThread(bot: Pick<Bot, "mainThreadId" | "environmentId
 
 function subscribedThread(threadId: string, bounded: boolean) {
   const handle = openThreadStream(threadId, bounded);
-  void handle.done.catch((error: unknown) => {
-    const sub = threadSubs.get(threadId);
-    if (sub?.handle !== handle) return;
-    // Only a prefetch held it: forget it quietly, so opening the chat subscribes afresh.
-    if (sub.data.quiet) { threadSubs.drop(threadId); return; }
-    // Still `loaded`: the chat shows what it has instead of a spinner that never ends.
-    patchThread(threadId, (data) => ({ ...data, loaded: true, loadError: true }));
-    toast(error instanceof Error ? error.message : "Couldn't read this conversation");
-  });
+  void handle.done.then(
+    () => {
+      if (threadSubs.get(threadId)?.handle === handle) {
+        if (get().threadData[threadId]?.loaded) patchThread(threadId, (d) => (d.streamClosed ? d : { ...d, streamClosed: true }));
+        reconcileThreadStreamClosed(threadId);
+      }
+    },
+    (error: unknown) => {
+      const sub = threadSubs.get(threadId);
+      if (sub?.handle !== handle) return;
+      // Only a prefetch held it: forget it quietly, so opening the chat subscribes afresh.
+      if (sub.data.quiet) {
+        if (get().threadData[threadId]?.loaded) patchThread(threadId, (d) => (d.streamClosed ? d : { ...d, streamClosed: true }));
+        threadSubs.drop(threadId);
+        reconcileThreadStreamClosed(threadId);
+        return;
+      }
+      // Still `loaded`: the chat shows what it has instead of a spinner that never ends.
+      patchThread(threadId, (data) => ({ ...data, loaded: true, loadError: true, streamClosed: true }));
+      reconcileThreadStreamClosed(threadId);
+      toast(error instanceof Error ? error.message : "Couldn't read this conversation");
+    },
+  );
   return handle;
 }
 
@@ -531,6 +592,47 @@ export function selectThread(bot: Bot, threadId: string, fromSearch = false) {
   // Opening a chat in a hidden tab or behind a modal is not reading it.
   if (chatIsOnScreen(bot, threadId)) visitThread(threadId).catch(() => {});
   loadThreadFamily(threadId);
+}
+
+let leaving = false;
+/** True while a thread's own Back opens its parent, or a pick takes the open conversation's place: its history entry is replaced. */
+export const leavingThread = () => leaving;
+/**
+ * A thread's own Back. Goes back when the thread was opened over its parent, over another Bot's chat (a
+ * link can open a thread in a project another Bot owns), or, for a thread with no parent, over any chat.
+ * Otherwise the parent, or the Bot's main chat, takes the thread's place: opened on top, its own Back
+ * would return here.
+ */
+export function backToThread(bot: Bot, parentId: string | null) {
+  const mainKey = botMainThreadKey(bot);
+  const threadId = parentId === bot.mainThreadId || parentId === mainKey ? null : parentId;
+  const below = chatBelow(history.state);
+  if (below && (!parentId || below.slug !== botReferenceKey(bot) || below.threadId === threadId)) return history.back();
+  const target = parentId ?? mainKey ?? bot.mainThreadId;
+  if (!target) return;
+  leaving = true;
+  try { selectThread(bot, target); } finally { leaving = false; }
+}
+
+/**
+ * Opens one of the Bot's conversations picked from a list of them. Going into one from the main chat is a
+ * step Back undoes; moving between them, or back up, takes the entry's place. Otherwise Back on a phone would
+ * lead from the main chat into the conversation just left, and never out to the list.
+ */
+export function switchThread(bot: Bot, threadId: string) {
+  const target = threadId === bot.mainThreadId || threadId === botMainThreadKey(bot) ? null : threadId;
+  const view = () => readNavigation(history.state)?.view;
+  const open = chatBelow(history.state);
+  // A window narrowed with the details open has no chat under them: then the pick takes their entry's place.
+  if (view() === "overlay" && open?.slug === botReferenceKey(bot) && open.threadId === get().selectedThreadId) {
+    // Picked in the details covering a phone's chat: close them first, then move as from the chat itself.
+    window.addEventListener("popstate", () => { if (view() === "chat") switchThread(bot, threadId); }, { once: true });
+    return history.back();
+  }
+  if (open?.slug === botReferenceKey(bot) && open.threadId === target) return history.back();
+  if (view() === "chat" && !get().selectedThreadId) return selectThread(bot, threadId);
+  leaving = true;
+  try { selectThread(bot, threadId); } finally { leaving = false; }
 }
 
 function chatIsOnScreen(bot: Bot, threadId: string): boolean {
@@ -673,13 +775,8 @@ export async function forceStopThread(threadId: string, runId: string) {
   else if (result?.outcome === "shared") toast("Stopped. The agent process kept running because other threads share it.");
 }
 
-export function selectEnvironmentThread(bot: Bot, target: ThreadTarget) { selectThread(bot, threadKey(target)); }
 export async function setThreadDone(threadId: string, done: boolean) {
   await dispatchThread({ type: done ? "thread.settle" : "thread.unsettle", threadId, ...(!done ? { reason: "user" } : {}) });
-  await reconcileThread(threadId);
-}
-export async function setThreadAutoSettle(threadId: string, enabled: boolean) {
-  await dispatchThread({ type: "thread.auto-settle.set", threadId, enabled });
   await reconcileThread(threadId);
 }
 export async function snoozeThread(threadId: string, snoozedUntil: string | null) {
@@ -725,7 +822,9 @@ export function threadArrives(threadId: string, timeoutMs = 10_000) {
 let sideChatStarting = false;
 let sideChatGeneration = 0;
 let sheetSideChatsParent: string | null = null;
+let sideChatShownThreadId: string | null = null;
 const sheetSideChats = new Set<string>();
+const unusedSideChatForks = new Set<string>();
 const deletingSideChatCounts = new Map<string, number>();
 
 function setSideChatForkPending(threadId: string, pending: boolean) {
@@ -841,28 +940,35 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
     }
     if (!sameContext()) {
       if (userTouchedSheetOnParent() && sheetSideChatsParent === parentThreadId) sheetSideChats.add(threadId);
+      if (!promptSent && shouldKeep()) unusedSideChatForks.add(threadId);
       if (!shouldKeep()) discard();
       return promptSent || get().sideChat?.threadId === threadId;
     }
     const previous = get().sideChat;
     if (!previous) {
       sheetSideChats.clear();
+      sideChatShownThreadId = null;
     } else if (previous.parentThreadId !== parentThreadId) {
       const abandoned = [previous.threadId, ...(sheetSideChatsParent === previous.parentThreadId ? sheetSideChats : [])];
       sheetSideChats.clear();
-      if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      for (const id of abandoned) unusedSideChatForks.delete(id);
+      if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      sideChatShownThreadId = null;
       cleanupUnusedSideChats(abandoned);
     } else if (previous.threadId !== threadId) {
-      if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      sideChatShownThreadId = null;
       if (sheetSideChatsParent !== parentThreadId) sheetSideChats.clear();
       sheetSideChats.add(previous.threadId);
     }
     sheetSideChatsParent = parentThreadId;
     sheetSideChats.add(threadId);
+    if (!promptSent) unusedSideChatForks.add(threadId);
     set({ sideChat: { parentThreadId, threadId }, ...closeMobileDetails() });
     return true;
   } catch (error) {
     if (userTouchedSheetOnParent() && sheetSideChatsParent === parentThreadId) sheetSideChats.add(threadId);
+    if (!promptSent && shouldKeep()) unusedSideChatForks.add(threadId);
     discard();
     toast(error instanceof Error ? error.message : "Couldn't start a side chat");
     return false;
@@ -872,6 +978,19 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
   }
 }
 
+/** Records whether the lazily loaded SideChatSheet is currently mounted in the DOM. */
+export function setSideChatReady(ready: boolean) {
+  if (get().sideChatReady !== ready) set({ sideChatReady: ready });
+}
+
+/** Records that SideChatSheet actually rendered `threadId`, sending its read receipt and enabling close/switch receipts. */
+export function markSideChatShown(threadId: string) {
+  const open = get().sideChat;
+  if (!open || open.threadId !== threadId) return;
+  sideChatShownThreadId = threadId;
+  if (get().threads[threadId]) void markThreadRead(threadId).catch(() => {});
+}
+
 /** Opens a side chat, or switches tabs inside the open sheet without eagerly deleting the tab left behind. */
 export function openSideChat(parentThreadId: string, threadId: string) {
   if (get().deletingSideChats[threadId]) return;
@@ -879,32 +998,56 @@ export function openSideChat(parentThreadId: string, threadId: string) {
   const previous = get().sideChat;
   if (!previous) {
     sheetSideChats.clear();
+    sideChatShownThreadId = null;
   } else if (previous.parentThreadId !== parentThreadId) {
     const abandoned = [previous.threadId, ...(sheetSideChatsParent === previous.parentThreadId ? sheetSideChats : [])];
     sheetSideChats.clear();
-    if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    for (const id of abandoned) unusedSideChatForks.delete(id);
+    if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    sideChatShownThreadId = null;
     cleanupUnusedSideChats(abandoned);
   } else if (previous.threadId !== threadId) {
-    if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    sideChatShownThreadId = null;
     if (sheetSideChatsParent !== parentThreadId) sheetSideChats.clear();
     sheetSideChats.add(previous.threadId);
   }
   sheetSideChatsParent = parentThreadId;
   sheetSideChats.add(threadId);
-  set({ sideChat: { parentThreadId, threadId }, ...closeMobileDetails() });
-  void markThreadRead(threadId).catch(() => {});
+  const keepReady = previous?.parentThreadId === parentThreadId && get().sideChatReady;
+  // The read receipt waits for SideChatSheet to mount so a failed or cancelled chunk load never clears an unread reply.
+  set({ sideChat: { parentThreadId, threadId }, sideChatReady: keepReady, ...closeMobileDetails() });
 }
 
 export function closeSideChat() {
   const open = get().sideChat;
   if (!open) return;
   ++sideChatGeneration;
+  const wasShown = sideChatShownThreadId === open.threadId;
+  sideChatShownThreadId = null;
   const candidates = [open.threadId, ...(sheetSideChatsParent === open.parentThreadId ? sheetSideChats : [])];
   sheetSideChatsParent = null;
   sheetSideChats.clear();
-  set({ sideChat: null });
-  if (get().threads[open.threadId]) void markThreadRead(open.threadId).catch(() => {});
+  for (const id of candidates) unusedSideChatForks.delete(id);
+  set({ sideChat: null, sideChatReady: false });
+  if (wasShown && get().threads[open.threadId]) void markThreadRead(open.threadId).catch(() => {});
   cleanupUnusedSideChats(candidates);
+}
+
+/** Clears a side-chat open before its sheet could mount (failed chunk load or Escape while loading). */
+export function cancelSideChatOpen(threadId: string) {
+  const open = get().sideChat;
+  if (!open || open.threadId !== threadId) return;
+  ++sideChatGeneration;
+  if (sideChatShownThreadId === threadId) sideChatShownThreadId = null;
+  const candidates = [open.threadId, ...(sheetSideChatsParent === open.parentThreadId ? sheetSideChats : [])];
+  sheetSideChatsParent = null;
+  sheetSideChats.clear();
+  set({ sideChat: null, sideChatReady: false });
+  // Clean up freshly forked empty `/side` threads so cancelling while loading never leaves orphans,
+  // while leaving existing unread/active side chats untouched without read receipts or delete calls.
+  const unused = candidates.filter((id) => unusedSideChatForks.delete(id));
+  if (unused.length) cleanupUnusedSideChats(unused);
 }
 
 export async function bringBackSideChat(threadId: string, parentThreadId: string, runId: string) {
@@ -920,20 +1063,21 @@ export async function deleteSideChat(threadId: string) {
     forgetThreadCopy([threadId]);
     if (!threadTarget(threadId).environmentId) void deleteThreadSnapshots(threadId);
     sheetSideChats.delete(threadId);
+    unusedSideChatForks.delete(threadId);
     const open = get().sideChat;
     if (open?.threadId === threadId) {
       ++sideChatGeneration;
+      sideChatShownThreadId = null;
       const state = get();
       const next = sideChatsOf(state.threads, open.parentThreadId, state.deletingSideChats).find((chat) => chat.id !== threadId);
       if (next) {
         sheetSideChatsParent = open.parentThreadId;
         sheetSideChats.add(next.id);
         set({ sideChat: { parentThreadId: open.parentThreadId, threadId: next.id } });
-        void markThreadRead(next.id).catch(() => {});
       } else {
         sheetSideChatsParent = null;
         sheetSideChats.clear();
-        set({ sideChat: null });
+        set({ sideChat: null, sideChatReady: false });
       }
     }
   } finally {

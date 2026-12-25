@@ -29,8 +29,10 @@ export type FixtureRequest = {
 export interface FixtureThread {
   id: string; projectId: string; title: string; status: string; activeRunId: string | null; latestRunId: string | null;
   modelSelection: FixtureModel; runtimeMode: string; pendingRuntimeRequest: { id: string; kind: string; blocking: boolean; userOnly?: boolean } | null;
-  latestVisibleMessage: null; latestRunCompletedAt: string | null; latestUserMessageAt: string;
-  lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean };
+  latestVisibleMessage: null; latestRunCompletedAt: string | null; latestUserMessageAt: string | null;
+  /** The last message a person wrote; null when only routines or agents wrote. T3 0.1.6+. */
+  latestUserAuthoredMessageAt?: string | null; createdBy?: string; worktreePath?: string | null;
+  lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean; workflowStep?: boolean };
   archivedAt: string | null; settledOverride: string | null; settledAt: string | null; unsettledAt: string | null;
   snoozedUntil: string | null; autoSettleDisabledAt: string | null; lastVisitedAt: string; createdAt: string; updatedAt: string;
   activityRunStatus?: string | null; latestRunStartedAt?: string;
@@ -42,7 +44,7 @@ export interface FixtureThread {
   pullRequests?: { host: string; repository: string; number: number; url: string; source: string; snapshot: { state: string; title: string }; watch: null }[];
 }
 export type FixtureRun = {
-  id: string; userMessageId?: string; ordinal: number; status: string; requestedAt: string; startedAt: string;
+  id: string; threadId?: string; userMessageId?: string; ordinal: number; status: string; requestedAt: string; startedAt: string;
   completedAt: string | null; modelSelection: FixtureModel;
 };
 export type FixtureProject = {
@@ -84,7 +86,7 @@ export const INTERACTION_IDS = {
 export const SECRET_FIELDS = [{ name: 'email', label: 'Email', placeholder: 'Generic email', secret: false }, { name: 'password', label: 'Password' }];
 
 export function validateScenario(scenario: string) {
-  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work', 'mcp', 'revert', 'hub'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms, work, mcp, revert or hub.');
+  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work', 'mcp', 'revert', 'hub', 'topics'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms, work, mcp, revert, hub or topics.');
 }
 
 // A believable personal setup for product screenshots. Everything here is invented;
@@ -1021,6 +1023,81 @@ export function seedWork({ threads, items, runs, model, routineDelegated = false
       return { ok: true };
     },
   } satisfies FixtureInteractions & { tasks: unknown[]; subagents: unknown };
+}
+
+/**
+ * Alpha with several conversations of its own (topics), and beside them in the same T3 project every kind of
+ * thread that isn't one: routine runs, a room's, a delegated task, a side chat, a worktree, a moved thread.
+ * Beta has none. `TOPIC_TITLES` is what Alpha's list shows, in order.
+ */
+export const TOPIC_TITLES = {
+  open: ['Which e-reader to buy', 'Trip to Japan in spring', 'Solar panel quotes', 'Morning brief', 'Questions for the accountant about next year'],
+  closed: ['Selling the old laptop', 'Birthday ideas'],
+};
+export function seedTopics({ threads, items, runs, model }: {
+  threads: FixtureThread[]; items: Map<string, FixtureItem[]>; runs: Map<string, FixtureRun[]>; model: FixtureModel;
+}) {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const alpha = threads.find((thread) => thread.id === 'thread-alpha')!;
+  Object.assign(alpha, { title: 'Alpha', latestUserAuthoredMessageAt: alpha.latestUserMessageAt, createdBy: 'user' });
+  items.set(alpha.id, [['user_message', 'What can you keep track of for me?'], ['assistant_message', 'Anything you ask about more than once. Give each subject its own topic and I keep them apart.']].map(([type, text], index) => (
+    { ...items.get(alpha.id)![0], id: `${alpha.id}-${index + 1}`, ordinal: index + 1, type, text, attachments: [] })));
+  const task = { id: 'topics-brief', title: 'Morning brief', projectId: alpha.projectId, threadId: null, threadMode: 'new_thread', enabled: true, schedule: { type: 'fixed_time', timeOfDay: '08:00' }, runCount: 2, lastRunAt: ago(15), lastRunStatus: 'succeeded' };
+  type Turn = { ask: string; answer?: string; routine?: boolean; agent?: boolean };
+  const add = (id: string, title: string, minutes: number, turns: Turn[], extra: Partial<FixtureThread> = {}) => {
+    const at = (index: number) => ago(minutes + (turns.length - 1 - index) * 30);
+    const last = turns.length ? at(turns.length - 1) : null;
+    const authored = turns.flatMap((turn, index) => turn.routine || turn.agent ? [] : [at(index)]).at(-1) ?? null;
+    const open = turns.length > 0 && !turns.at(-1)!.answer;
+    const thread: FixtureThread = { ...alpha, id, title, pendingRuntimeRequest: null, status: turns.length ? open ? 'running' : 'completed' : 'idle',
+      activeRunId: open ? `run-${id}-${turns.length}` : null, latestRunId: turns.length ? `run-${id}-${turns.length}` : null, activityRunStatus: open ? 'running' : null,
+      latestRunStartedAt: last ?? undefined, latestRunCompletedAt: open ? null : last, latestUserMessageAt: last, latestUserAuthoredMessageAt: authored,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, lastVisitedAt: ago(0), createdAt: turns.length ? at(0) : ago(minutes), updatedAt: last ?? ago(minutes), ...extra };
+    threads.push(thread);
+    runs.set(id, turns.map((turn, index) => ({ id: `run-${id}-${index + 1}`, threadId: id, userMessageId: `message-${id}-${index + 1}`, ordinal: index + 1, status: turn.answer ? 'completed' : 'running', requestedAt: at(index), startedAt: at(index), completedAt: turn.answer ? at(index) : null, modelSelection: model })));
+    items.set(id, turns.flatMap((turn, index) => {
+      const base = { threadId: id, runId: `run-${id}-${index + 1}`, status: 'completed', startedAt: at(index), completedAt: at(index), updatedAt: at(index) };
+      return [
+        { ...base, id: `ask-${id}-${index + 1}`, ordinal: index * 2 + 1, type: 'user_message', messageId: `message-${id}-${index + 1}`, text: turn.ask, createdBy: turn.agent ? 'agent' : 'user', creationSource: turn.agent ? 'mcp' : 'web', ...(turn.routine ? { scheduledTaskId: task.id } : {}), attachments: [] },
+        ...(turn.answer ? [{ ...base, id: `answer-${id}-${index + 1}`, ordinal: index * 2 + 2, type: 'assistant_message', text: turn.answer }] : []),
+      ];
+    }));
+    return thread;
+  };
+  const settled = (minutes: number) => ({ settledOverride: 'settled', settledAt: ago(minutes) });
+  const reader = add('topic-reader', 'Which e-reader to buy', 2, [{ ask: 'I read mostly at night and borrow from the library. Which e-reader should I get?' }], { status: 'waiting', activityRunStatus: 'waiting' });
+  const request: FixtureRequest = { id: 'topic-reader-question', kind: 'user_input', status: 'pending', responseCapability: { type: 'live' }, createdAt: reader.updatedAt, resolvedAt: null };
+  reader.pendingRuntimeRequest = { id: request.id, kind: request.kind, blocking: true };
+  items.get(reader.id)!.push({ id: 'topic-reader-card', threadId: reader.id, runId: reader.activeRunId, ordinal: 2, type: 'user_input_request', status: 'waiting', startedAt: reader.updatedAt, completedAt: null, updatedAt: reader.updatedAt, requestId: request.id, questions: [{ id: 'size', question: 'Do you prefer a small one for travel or a bigger screen?', options: [{ label: 'Small' }, { label: 'Bigger screen' }], allowCustomAnswer: false }] });
+  add('topic-japan', 'Trip to Japan in spring', 4, [{ ask: 'Compare two weeks in Kyushu with the usual Tokyo and Kyoto route.', answer: 'Kyushu is quieter and cheaper in April. I wrote both routes down with costs.' }, { ask: 'Go deeper on Kyushu, by train.' }]);
+  add('topic-solar', 'Solar panel quotes', 26, [{ ask: 'Find three installers near me and compare their quotes.', answer: 'Three quotes compared. The middle one has the best warranty.' }], { lastVisitedAt: ago(60) });
+  // A conversation the user started and named like the routine is still theirs.
+  add('topic-brief', 'Morning brief', 180, [{ ask: 'Help me decide what a good morning brief should have.', answer: 'Weather, calendar, and the two or three mails that need an answer today.' }]);
+  add('topic-tax', 'Questions for the accountant about next year', 60 * 24 * 3, [{ ask: 'Collect my open tax questions for the accountant.', answer: 'Four questions collected, the home office one first.' }]);
+  add('topic-laptop', 'Selling the old laptop', 60 * 24 * 12, [{ ask: 'What is my old laptop worth?', answer: 'Around 350 € second hand.' }], settled(60 * 24 * 5));
+  add('topic-birthday', 'Birthday ideas', 60 * 24 * 20, [{ ask: 'Ideas for a birthday present under 50 €?', answer: 'A board game for two, or a short cooking class.' }], settled(60 * 24 * 13));
+  // None of these is a topic.
+  add('not-routine', 'Morning brief', 15, [{ ask: 'Prepare the morning brief.', routine: true, answer: 'Clear day, one meeting at 11.' }]);
+  add('not-routine-replied', 'Morning brief', 1500, [{ ask: 'Prepare the morning brief.', routine: true, answer: 'Rain until noon.' }, { ask: 'Thanks. Any mail?', answer: 'Two newsletters.' }]);
+  add('threebot-routine:sample', 'Weekly review', 2000, [{ ask: 'Run the weekly review.', answer: 'Nothing pending.' }]);
+  add('not-bot-launched', 'Background check', 90, [{ ask: 'Check the sample links.', agent: true, answer: 'All links work.' }]);
+  add('not-delegated', 'Delegated research', 80, [{ ask: 'Look into it.', answer: 'Done.' }], { delegatedFrom: { environmentId: 'fixture-peer', threadId: 'thread-peer' } });
+  add('not-side-chat', 'Quick aside', 70, [{ ask: 'What was that word?', answer: 'Kyushu.' }], { lineage: { parentThreadId: alpha.id, relationshipToParent: 'fork', rootThreadId: alpha.id, sideChat: true } });
+  add('not-worktree', 'Work on a branch', 65, [{ ask: 'Try it on a branch.', answer: 'Done on a branch.' }], { worktreePath: '/sample/worktree' });
+  add('not-here', 'Moved to the laptop', 60, [{ ask: 'Continue on the laptop.', answer: 'Moved.' }], { handoff: { state: 'departed', handoffId: 'sample', environmentId: 'fixture-peer', label: 'Laptop' } });
+  add('not-archived', 'Archived conversation', 50, [{ ask: 'Old one.', answer: 'Archived.' }], { archivedAt: ago(40) });
+  return {
+    tasks: [task], requests: new Map([[reader.id, [request]]]), inspect: () => ({ fixtureOnly: true, scenario: 'topics', liveDelivery: false }), armFailure: () => false,
+    respond(tag: string, payload: { type?: string; requestId?: string }): FixtureResponse | null {
+      if (tag !== 'orchestration.dispatchCommand' || payload.type !== 'runtime-request.respond' || payload.requestId !== request.id) return null;
+      const now = new Date().toISOString();
+      request.status = 'resolved'; request.resolvedAt = now;
+      Object.assign(items.get(reader.id)!.at(-1)!, { status: 'completed', completedAt: now, updatedAt: now });
+      Object.assign(runs.get(reader.id)![0], { status: 'completed', completedAt: now });
+      Object.assign(reader, { pendingRuntimeRequest: null, status: 'completed', activityRunStatus: null, activeRunId: null, latestRunCompletedAt: now, updatedAt: now });
+      return { ok: true };
+    },
+  } satisfies FixtureInteractions & { tasks: unknown[] };
 }
 
 // T3 Code's MCP server settings (late 2026): `mcpServers` and each project's `projectSettingsOverrides[id].mcpServers`,

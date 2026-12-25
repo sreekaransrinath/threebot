@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
-import { ACTIVITY_SAMPLES, AVATAR_PROVIDERS, AVATAR_SAMPLES, LANDING_SAMPLES, fixtureReleases, hubNativeLimits, hubUsageSources, landingData, seedActivity, seedAvatars, seedInteractions, seedLatestT3, seedThreadGroupPeer, seedWork, seedMcp, validateScenario, FIXTURE_SPEECH_MAX_BODY, THREAD_GROUPS_OFF } from './fixture-scenarios.mts';
+import { ACTIVITY_SAMPLES, AVATAR_PROVIDERS, AVATAR_SAMPLES, LANDING_SAMPLES, fixtureReleases, hubNativeLimits, hubUsageSources, landingData, seedActivity, seedAvatars, seedInteractions, seedLatestT3, seedTopics, seedThreadGroupPeer, seedWork, seedMcp, validateScenario, FIXTURE_SPEECH_MAX_BODY, THREAD_GROUPS_OFF } from './fixture-scenarios.mts';
 import type { ThreadGroupPeer, FixtureInteractions, FixtureItem, FixtureModel, FixtureProject, FixtureRequest, FixtureRun, FixtureSample, FixtureThread } from './fixture-scenarios.mts';
 const require = createRequire(new URL('../server/package.json', import.meta.url));
 const { WebSocketServer } = require('ws');
@@ -230,7 +230,8 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
   const activity = scenario === 'activity' ? seedActivity({ threads, items, runs, model: MODEL }) : null;
   const work = scenario === 'work' ? seedWork({ threads, items, runs, model: MODEL, routineDelegated: links?.some((link) => link.tasks?.some((task) => task.parentThreadId === 'thread-work-routine')) }) : null;
   const mcp = scenario === 'mcp' ? seedMcp({ projects, items, stamp: STAMP }) : null;
-  const interactions: FixtureInteractions | null = scenario === 'interactions' ? seedInteractions({ threads, items, stamp: STAMP }) : landing ? landingInteractions! : latest ?? avatars ?? work ?? mcp;
+  const topics = scenario === 'topics' ? seedTopics({ threads, items, runs, model: MODEL }) : null;
+  const interactions: FixtureInteractions | null = scenario === 'interactions' ? seedInteractions({ threads, items, stamp: STAMP }) : landing ? landingInteractions! : latest ?? avatars ?? work ?? topics ?? mcp;
   // Revert: one Bot conversation as three finished turns with T3 checkpoints after each, so a
   // message can be reverted. Rollback runs as T3 Code's does; restoring files in a Bot's shared
   // workspace fails the way T3 refuses it.
@@ -453,7 +454,7 @@ export async function startFakeT3(root: string, port = 0, { scenario = 'basic', 
           subs.set(id, { tag, omitIdleSubagents: payload.omitIdleSubagents === true });
           return chunk(ws, id, { kind: 'snapshot', snapshot: shellSnapshot(payload.omitIdleSubagents) });
         }
-        if (tag === 'scheduledTasks.subscribe') { subs.set(id, { tag }); return chunk(ws, id, { tasks: landing?.tasks ?? latest?.tasks ?? work?.tasks ?? [] }); }
+        if (tag === 'scheduledTasks.subscribe') { subs.set(id, { tag }); return chunk(ws, id, { tasks: landing?.tasks ?? latest?.tasks ?? work?.tasks ?? topics?.tasks ?? [] }); }
         if (tag === 'orchestration.getThreadProjection') {
           if (!items.has(payload.threadId)) return fail(ws, id, 'Unknown fixture thread');
           return exit(ws, id, projection(payload.threadId));

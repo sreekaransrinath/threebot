@@ -111,7 +111,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -213,6 +214,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -223,15 +225,18 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#the-rules">The rules</a>
     <a href="#signing-in-to-a-website">Signing in to a website</a>
     <a href="#using-an-api-token">Using an API token</a>
+    <a href="#generating-a-password-for-a-new-website-account">Generating a password for a new website account</a>
     <a href="#asking-for-a-new-password-token-or-key">Asking for a new password, token or key</a>
     <a class="sub" href="#if-you-paste-a-secret-into-chat">If you paste a secret into chat</a>
     <a href="#contact-info">Contact info</a>
     <a href="#pulling-logins-from-1password-optional">Pulling logins from 1Password (optional)</a>
+    <a href="#new-accounts-in-apple-passwords-optional">New accounts in Apple Passwords (optional)</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
     <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -264,7 +269,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/vault.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -289,6 +294,10 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <p>For a login saved with <code>apiToken: true</code>:</p>
 <ol><li>Call <code>vault_secret_file</code> with the login id. It returns the path of a file holding the token.</li><li>Read that file inside the command that needs it, for example:<pre><code> TOKEN=&quot;$(cat &lt;file&gt;)&quot; &amp;&amp; curl -H &quot;Authorization: Bearer $TOKEN&quot; https://api.example.com/…</code></pre></li></ol>
 <ol><li>Never print the token. The file is deleted after an hour, so call <code>vault_secret_file</code> again whenever the token is needed, and remember the login id (not the file&#39;s path).</li></ol>
+<h2 id="generating-a-password-for-a-new-website-account">Generating a password for a new website account</h2>
+<p>In <strong>Settings › Vault › New item › Login</strong>, enter one HTTPS website and a username. Leave the password blank and choose <strong>Generate password</strong>. Adjust the length (12–64 characters) or clear <strong>Allowed symbols</strong> for letters and digits only. Choose <strong>Generate and save</strong> (<strong>Save</strong> on mobile). This creates the login in Vault. You still need to register on the website.</p>
+<p>If you authorize a Bot to create an account, it checks <code>vault_list</code> and any pending registration first. For a new login it can call <code>vault_generate_login</code> with the signup site&#39;s HTTPS origin and username. The default is 20 characters with uppercase letters, lowercase letters, digits and punctuation. For site-specific rules, set <code>length</code> and <code>symbols</code> (allowed ASCII punctuation, or an empty string for none).</p>
+<p>The gateway generates the password and saves it encrypted. The Bot gets the login id and site, then uses <code>vault_fill_password</code> for each password field and checks the registration result separately. No secret card is needed. A matching site and username, including a saved website alias, stops generation. If the response is lost, check Vault before continuing. A saved login alone does not prove registration succeeded.</p>
 <h2 id="asking-for-a-new-password-token-or-key">Asking for a new password, token or key</h2>
 <p>When nothing saved fits, the Bot saves a new login. This is the only way it asks for a secret:</p>
 <ol><li><strong>Username or email.</strong> It isn&#39;t secret: the Bot asks for it in chat, or in the same card as the secret (step 2).</li><li><strong>Ask with T3&#39;s <code>request_secret</code></strong>, with <code>delivery: &quot;file&quot;</code>, a label like &quot;Home Assistant access token&quot; or &quot;GitHub password&quot;, and a reason that says where to get it.<div class="sub-item">• If the value comes from a sign-in or settings page and the tool takes a <code>url</code>, the Bot puts that page there; the card shows it as a button.</div><div class="sub-item">• If the tool takes <code>fields</code>, the Bot can ask for the username or email in the same card: one field with <code>secret: false</code> for it, and one for the password, token or key. It returns <code>files</code> by field name.</div><div class="sub-item">• You get a secure card in the app and in T3 Code.</div></li><li><strong>Save it right away</strong> with <code>vault_save_login</code>: the website, the secret&#39;s file, the username, a short title and hints, and <code>apiToken: true</code> for API tokens and keys (false for website passwords). With <code>fields</code>, the Bot reads the username from its own file (it isn&#39;t secret), then deletes that file. It never reads the secret&#39;s file itself. It gets back a loginId and fills or uses the login from there.</li></ol>
@@ -303,6 +312,10 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <ul><li>Saves <code>Login</code>, <code>Password</code> and <code>API Credential</code> items as Vault logins (title, every URL in the item with the primary one first, username, password, notes as hints). Notes, cards, documents and other categories are counted and skipped.</li><li>Matches an item already saved for the same site and username, updating its password, websites and hints. A password cleared in 1Password clears here too, so what you see in 1Password is what a Bot types.</li><li>Leaves <strong>Bots can read this</strong> off on every item, API credentials included. An API credential becomes readable only if you turn that on for it in the Vault afterwards.</li><li>Never deletes anything: an item you remove in 1Password stays in the Vault until you remove it here. Deleting the token (<strong>Disconnect</strong>) keeps the logins it pulled.</li></ul>
 <p>The token is a credential: it lives in the same encrypted <code>vault.enc</code> as the logins, is never shown again in the app, never appears in <code>vault_list</code>, a CSV export or a Bot&#39;s context, and is passed to <code>op</code> through its environment rather than its arguments. Disconnecting wipes it.</p>
 <p>A pull reads the vault item by item, and a service account has hourly and daily read limits, so pull when you need to rather than on a schedule. Threebot runs one pull at a time. See <a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#1password-vault-source-opt-in" rel="noopener">PRIVACY.md</a> for what leaves this machine.</p>
+<h2 id="new-accounts-in-apple-passwords-optional">New accounts in Apple Passwords (optional)</h2>
+<p>Turn on <strong>Collect new accounts for Apple Passwords</strong> in <strong>Settings › Vault</strong>. From then on, each new login joins a waiting list, whether a Bot generated it, a Bot saved it from a secret card or you added it. Logins you already had, CSV imports and 1Password pulls don&#39;t join.</p>
+<p>To move them over, choose <strong>Download</strong>, then in Apple Passwords choose <strong>File › Import Passwords from File</strong> (available in the Passwords app on macOS). Choose <strong>I imported them</strong> to clear the list, and delete the file: it holds those passwords in plain text. Anything saved in the meantime keeps waiting. API tokens and logins without a website, username or password are listed with the reason they can&#39;t be imported.</p>
+<p>Nothing comes back from Apple Passwords. Apple offers apps no way to save a password there directly, so the import stays manual. It also doesn&#39;t replace entries you already have, so change an existing password in Apple Passwords yourself.</p>
     </div>
   </article>
 </main>

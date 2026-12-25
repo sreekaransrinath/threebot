@@ -1,4 +1,4 @@
-import { answerQuestion, requestNotificationPermission, sendMessage, toast, useApp, type Attachment } from "../store";
+import { answerQuestion, requestNotificationPermission, sendMessage, toast, useApp, type Attachment, type ThreadData } from "../store";
 import { botMainThreadKey } from "./botThreads";
 import { threadTarget, uuid } from "./t3";
 import { parseReply, readReplyQuote, withReply, type ReplyQuote } from "./reply";
@@ -134,34 +134,55 @@ class ChatDraft {
   retryAttachment = (id: string) => this.transfers.retry(id);
   addFiles = (files: FileList | File[]) => this.transfers.addFiles(files);
 
-  private submitQuestion(text: string) {
+  private pendingQuestionTarget(data: ThreadData | undefined) {
     const threadId = this.threadId;
-    if (!threadId) return false;
-    const data = useApp.getState().threadData[threadId];
-    if (!data || data.stale) return false;
+    if (!threadId || !data || data.stale) return null;
 
-    const pending = Object.values(data.items).flatMap((item) => {
+    const items = Object.values(data.items);
+    if (!items.some((item) => item.type === "user_input_request")) return null;
+    const claimed = new Set(items.flatMap((item) =>
+      typeof item.requestId === "string" && item.requestId && data.requests[item.requestId] ? [item.requestId] : [],
+    ));
+    const pending = items.flatMap((item) => {
       if (item.type !== "user_input_request") return [];
-      const request = findRequest(data.requests, item.requestId);
+      const request = findRequest(data.requests, item.requestId, { item, claimed });
       return requestStatus(item, request) === "pending" ? [{ item, request }] : [];
     });
-    if (pending.length !== 1) return false;
+    if (pending.length !== 1) return null;
 
     const [{ item, request }] = pending;
     const requestId: unknown = item.requestId;
     const questions = requestQuestions(item.questions);
-    if (questions.length !== 1 || typeof requestId !== "string" || !requestId) return false;
+    if (questions.length !== 1 || typeof requestId !== "string" || !requestId) return null;
     const [question] = questions;
+    if (!question.allowCustomAnswer) return null;
+    const owner = questionDraft({ threadId, requestId, itemId: item.id }, questions);
+    return { item, request, requestId, questions, question, owner };
+  }
+
+  pendingQuestion(data: ThreadData | undefined) {
+    const pending = this.pendingQuestionTarget(data);
+    return pending?.owner.editable ? pending : false;
+  }
+
+  pendingQuestionDraft(data: ThreadData | undefined) {
+    return this.pendingQuestionTarget(data)?.owner ?? null;
+  }
+
+  private submitQuestion(text: string) {
+    const threadId = this.threadId;
+    if (!threadId) return false;
+    const pending = this.pendingQuestion(useApp.getState().threadData[threadId]);
+    if (!pending) return false;
+    const { request, requestId, question, owner } = pending;
     const answer = customQuestionAnswer(question, text);
     if (answer === null) return false;
-
-    const owner = questionDraft({ threadId, requestId, itemId: item.id }, questions);
-    if (!owner.editable) return true;
 
     const revision = this.revision;
     requestNotificationPermission();
     this.update({ sending: true });
-    void owner.send(() => answerQuestion(threadId, request?.id ?? requestId, { [question.id]: answer })).then((sent) => {
+    const answers = { [question.id]: answer };
+    void owner.send(() => answerQuestion(threadId, request?.id ?? requestId, answers), { answers }).then((sent) => {
       const clear = sent && revision === this.revision;
       this.update(clear ? { text: "", sending: false } : { sending: false }, clear);
     });

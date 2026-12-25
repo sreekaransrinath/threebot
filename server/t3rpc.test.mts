@@ -613,3 +613,43 @@ test("a deeply nested Exit failure cause rejects cleanly without stack overflow"
   await assert.rejects(client.call("deep.fail", {}), /\[nested cause\]/u);
   assert.deepEqual(await client.call("after.deep", {}), { ok: true });
 });
+
+test("intentional close does not log a socket error when the peer drops TCP before finishing the close handshake", async (t) => {
+  // Reproduces Node 24 undici #onSocketClose firing a bare TypeError ErrorEvent right before close 1006
+  // when client.close() is followed immediately by peer shutdown (no WebSocket close frame returned).
+  const { baseUrl } = await fakeT3(t, (ws) => {
+    ws.on("message", (raw) => {
+      if (JSON.parse(String(raw))._tag === "Eof") ws.terminate();
+    });
+  });
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => { warnings.push(args.join(" ")); });
+  const client = new T3Client({ baseUrl, token: "secret", timeoutMs: 5_000 });
+  await client.connect();
+  t.after(() => client.close());
+  const closed = once(client.ws, "close");
+  client.close();
+  // Also dispatch a synthetic bare TypeError error event on the closing socket so this asserts on Node 22 too.
+  client.ws.dispatchEvent(Object.assign(new Event("error"), { error: new TypeError(), message: "" }));
+  await closed;
+  assert.deepEqual(warnings, []);
+});
+
+test("dropping a malformed message does not log a second socket error if the peer tears down TCP mid-close", async (t) => {
+  const { baseUrl } = await fakeT3(t, (ws) => {
+    // ws answers the client's close frame through close(): drop TCP there instead of finishing the handshake.
+    ws.close = () => ws.terminate();
+    onRequest(ws, () => ws.send("not json"));
+  });
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => { warnings.push(args.join(" ")); });
+  const client = new T3Client({ baseUrl, token: "secret", timeoutMs: 5_000 });
+  await client.connect();
+  t.after(() => client.close());
+  const closed = once(client.ws, "close");
+  await assert.rejects(client.call("any.call", {}), /not JSON/u);
+  client.ws.dispatchEvent(Object.assign(new Event("error"), { error: new TypeError(), message: "" }));
+  await closed;
+  assert.equal(warnings.filter((line) => line.startsWith("[t3rpc] socket error")).length, 0, warnings.join("\n"));
+  assert.equal(warnings.filter((line) => line.includes("not JSON")).length, 1, warnings.join("\n"));
+});

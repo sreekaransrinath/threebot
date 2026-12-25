@@ -181,6 +181,15 @@ final class PushNotificationsTests: XCTestCase {
         XCTAssertTrue(PushView(room: "r1").shows(["room": "r1"]))
     }
 
+    func testOnlyTheOpenGatewaysNoticeCountsAsOnScreen() {
+        let own = "0123456789abcdef"
+        let chat = PushView(bot: "ada")
+        XCTAssertTrue(chat.shows(["bot": "ada", "kind": "finished", "originHash": own], forOriginHash: own))
+        XCTAssertFalse(chat.shows(["bot": "ada", "originHash": "fedcba9876543210"], forOriginHash: own), "another gateway's Bot with the same slug")
+        XCTAssertFalse(chat.shows(["bot": "ada"], forOriginHash: own), "a notice naming no gateway")
+        XCTAssertFalse(chat.shows(["bot": "bob", "originHash": own], forOriginHash: own), "another Bot on this gateway")
+    }
+
     // MARK: Registration state
 
     func testRegistrationWaitsForPermissionGatewaySupportAndAToken() {

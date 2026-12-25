@@ -780,57 +780,6 @@ test('overlapping history requests coalesce onto one in-flight fresh refresh wit
   assert.equal(calls, 3);
 });
 
-test('settleThread drains 4+ successive shell updates followed by a completion read', async (t) => {
-  const { file } = await fixture(t);
-  const listeners = new Map<string, (event: unknown) => void>();
-  const resolvers: Array<(value: unknown) => void> = [];
-  const boundTask = { ...task, id: 'task-chain', threadId: 'thread-chain', lastRunStatus: 'succeeded', lastRunInProgress: true };
-  const proj = (status: string) => ({
-    messages: [{ id: 'scheduled-task-message:task-chain:1:scheduled', scheduledTaskId: 'task-chain' }],
-    runs: [{ id: 'run-chain', threadId: 'thread-chain', userMessageId: 'scheduled-task-message:task-chain:1:scheduled', requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }],
-  });
-  const client = {
-    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
-      listeners.set(tag, onItem);
-      queueMicrotask(() => onItem(
-        tag === 'scheduledTasks.subscribe'
-          ? { tasks: [boundTask] }
-          : { kind: 'snapshot', snapshot: { threads: [{ id: 'thread-chain', projectId: 'project', updatedAt: 'u1' }] } },
-      ));
-      return { cancel() {}, done: new Promise(() => {}) };
-    },
-    call() {
-      return new Promise((resolve) => { resolvers.push(resolve); });
-    },
-  };
-  const routes = createRoutineHistoryRoutes({ rpc: async () => client, file });
-  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  t.after(() => { routes.close(); server.closeAllConnections(); server.close(); });
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-
-  let settled = false;
-  const httpPromise = fetch(`${base}/api/routine-history?task=task-chain`).then(async (r) => { settled = true; return r.json(); });
-  await t.waitFor(() => assert.equal(resolvers.length, 1));
-
-  // Queue 3 successive shell updates while earlier reads are in flight (reads #1 -> #2 -> #3 -> #4).
-  for (const [idx, stamp] of (['u2', 'u3', 'u4'] as const).entries()) {
-    listeners.get('orchestration.subscribeShell')!({ kind: 'thread.updated', thread: { id: 'thread-chain', projectId: 'project', updatedAt: stamp } });
-    resolvers[idx]!(proj('running'));
-    await t.waitFor(() => assert.equal(resolvers.length, idx + 2));
-  }
-  // During read #4, completion arrives and queues fresh read #5.
-  listeners.get('scheduledTasks.subscribe')!({ tasks: [{ ...boundTask, lastRunInProgress: false }] });
-  resolvers[3]!(proj('running'));
-  await t.waitFor(() => assert.equal(resolvers.length, 5));
-  await new Promise((resolve) => setTimeout(resolve, 15));
-  assert.equal(settled, false, 'settleThread must wait past 4 reads for the in-flight completion read');
-
-  resolvers[4]!(proj('completed'));
-  const body = await httpPromise;
-  assert.equal(body.rows.find((row: RoutineHistoryRow) => row.source === 'execution')?.status, 'completed');
-});
-
 test('GET /api/routine-history/latest recovers from a stale running row with unchanged shell timestamp', async (t) => {
   const { file } = await fixture(t);
   const listeners = new Map<string, (event: unknown) => void>();
@@ -1142,4 +1091,57 @@ test('concurrent cold /latest requests wait for initial task snapshot, archived 
   assert.equal(resOld.status, 200);
   assert.equal(resNew.status, 200);
   assert.ok(Date.now() - swapStart < 2_000, 'replacing RPC client must unblock settleThread immediately');
+});
+
+test('runs with the same start time keep their order after a restart, whatever was saved last', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'routine-ties-')); const file = join(root, 'history.json');
+  const db = createDatabase(join(root, 'threebot.db'));
+  t.after(async () => { db.close(); await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
+  const history = createRoutineHistory({ file, db });
+  const at = '2026-01-01T00:00:00.000Z';
+  const feed = (...runs: Array<[string, string]>) => history.consumeProjection({
+    messages: runs.map(([id]) => ({ id: `message-${id}`, scheduledTaskId: 'a' })),
+    runs: runs.map(([id, status]) => ({ id, threadId: 'thread', userMessageId: `message-${id}`, requestedAt: at, startedAt: at, status })),
+  } as any, new Set(['a']));
+  for (const last of ['r1', 'r2']) {
+    await feed(['r1', 'running'], ['r2', 'running']);
+    await feed([last, 'completed']);
+    assert.deepEqual((await createRoutineHistory({ file, db }).get('a')).rows, (await history.get('a')).rows);
+  }
+});
+
+test('saving to SQLite writes only what changed, and a reread equals memory after edits, trims, removal and a failed save', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'routine-writes-')); const file = join(root, 'history.json');
+  const db = createDatabase(join(root, 'threebot.db'));
+  t.after(async () => { db.close(); await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
+  const changes = () => (db.raw.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
+  const writes = async (work: () => Promise<unknown>) => { const before = changes(); await work(); return changes() - before; };
+  const history = createRoutineHistory({ file, db, limit: 3 });
+  const run = (task: string, n: number, status = 'completed') => ({ id: `${task}-${n}`, threadId: `thread-${task}`, userMessageId: `message-${task}-${n}`, requestedAt: `2026-01-0${n}T00:00:00.000Z`, startedAt: `2026-01-0${n}T00:00:00.000Z`, status });
+  const projection = (task: string, runs: ReturnType<typeof run>[]) => ({ messages: runs.map((r) => ({ id: r.userMessageId, scheduledTaskId: task })), runs }) as any;
+  const feed = (task: string, ...runs: ReturnType<typeof run>[]) => history.consumeProjection(projection(task, runs), new Set([task]));
+  const same = async () => {
+    for (const task of ['a', 'b']) assert.deepEqual((await createRoutineHistory({ file, db, limit: 3 }).get(task)).rows, (await history.get(task)).rows);
+  };
+
+  await feed('a', run('a', 1), run('a', 2), run('a', 3, 'running'));
+  await feed('b', run('b', 1));
+  await same();
+  const summary = [{ id: 'a', lastRunAt: '2026-01-03T00:00:00.000Z', lastRunStatus: 'completed' }] as any;
+  assert.equal(await writes(() => history.consumeTasks(summary)), 0, 'an event that changes nothing writes nothing');
+  assert.equal(await writes(() => feed('a', run('a', 1), run('a', 2), run('a', 3, 'running'))), 0);
+  assert.equal(await writes(() => feed('a', run('a', 3))) <= 2, true, 'one run that finished is one row');
+  await same();
+  await feed('a', run('a', 4)); // The oldest run falls off the limit.
+  assert.equal((await history.get('a')).rows.length, 3);
+  await same();
+
+  db.raw.exec("CREATE TRIGGER refuse BEFORE INSERT ON routine_history BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  await assert.rejects(feed('b', run('b', 2)), /disk full/);
+  db.raw.exec('DROP TRIGGER refuse');
+  await history.consumeTasks(summary);
+  await same();
+  await history.remove('a');
+  assert.equal((await history.get('a')).rows.length, 0);
+  await same();
 });

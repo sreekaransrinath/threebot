@@ -85,6 +85,13 @@ test('workspace asset signing keeps linked environment scope and raw thread iden
   const signed = [];
   mock.method(remote, 'call', async (tag, payload) => { signed.push({ tag, payload }); return { relativeUrl: '/api/assets/fixture?token=a%2Bb%2F' }; });
   const threadId = loaded.threadKey({ environmentId: 'fixture-remote', threadId: 'same-id' });
+  loaded.useApp.setState({ machines: [{ environmentId: 'fixture-remote', route: 'linked' }] });
+  await assert.rejects(loaded.workspaceAssetUrl({ _tag: 'workspace-file', threadId, path: 'library/notes.txt' }), /paired directly/);
+  assert.equal(signed.length, 0, 'a machine only linked is never asked');
+  loaded.useApp.setState({ machines: [{ environmentId: 'fixture-remote', route: 'local' }] });
+  await loaded.workspaceAssetUrl({ _tag: 'media-file', threadId, path: '/srv/a.png' });
+  assert.equal(signed.length, 1, 'this machine by its own id is');
+  loaded.useApp.setState({ machines: [{ environmentId: 'fixture-remote', route: 'direct' }] });
   for (const [name, disposition] of [['notes.txt', 'attachment'], ['audio.wav', undefined], ['budget.xlsx', 'attachment'], ['memo.docx', 'attachment']]) {
     const url = await loaded.workspaceAssetUrl({ _tag: 'workspace-file', threadId, path: 'library/' + name });
     assert.equal(url, '/t3/environments/fixture-remote/api/assets/fixture?token=a%2Bb%2F');
@@ -143,6 +150,40 @@ test('workspace resolver accepts only local files contained by the owning Bot wo
   ]) assert.equal(workspaceLinkPath(href, rootPath), null, href);
 });
 
+test('workspace resolver accepts a Windows workspace written with either separator and refuses every way out', () => {
+  for (const root of ['C:\\Users\\me\\.threebot\\bots\\example', 'C:/Users/me/.threebot/bots/example', 'c:\\USERS\\me\\.threebot\\bots\\example\\']) {
+    for (const [href, expected, fromPath] of [
+      ['library/report.pdf', 'library/report.pdf'], ['library\\report.pdf', 'library/report.pdf'], ['library%5Creport.pdf', 'library/report.pdf'],
+      ['./notes.md', 'notes.md'], ['.\\notes.md', 'notes.md'],
+      ['report.html', 'library/report.html', 'library/index.md'], ['..\\report.html', 'library/report.html', 'library/nested/index.md'],
+      ['file:///C:/Users/me/.threebot/bots/example/library/report.pdf', 'library/report.pdf'],
+      ['file:///c:/users/ME/.threebot/bots/EXAMPLE/library/report.pdf', 'library/report.pdf'],
+      ['file:///C:/Users/me/.threebot/bots/example/library/a%20report.pdf#page=2', 'library/a report.pdf'],
+      ['C:\\Users\\me\\.threebot\\bots\\example\\library\\report.pdf', 'library/report.pdf'],
+      ['C:/Users/me/.threebot/bots/example/library/report.pdf', 'library/report.pdf'],
+      ['c:\\users\\me\\.threebot\\bots\\example\\library\\Report.pdf', 'library/Report.pdf'],
+      ['C:%5CUsers%5Cme%5C.threebot%5Cbots%5Cexample%5Clibrary%5Ca%20report.pdf', 'library/a report.pdf'],
+    ]) assert.equal(workspaceLinkPath(href, root, fromPath), expected, `${root} ${href}`);
+    for (const href of [
+      '../secret.txt', '..\\secret.txt', '..%5Csecret.txt', 'library/../../secret.txt',
+      'C:\\Users\\me\\.threebot\\bots\\example2\\secret.txt', 'C:\\Users\\me\\.threebot\\bots\\example\\..\\example2\\secret.txt',
+      'C:\\Users\\me\\.threebot\\bots\\example', 'D:\\other\\file.txt', 'file:///D:/Users/me/.threebot/bots/example/file.txt',
+      '\\\\server\\share\\file.txt', '//server/share/file.txt', 'file://host/share/file.txt', 'file:////server/share/file.txt',
+      'C:\\', 'C:/', 'C:file.txt', '\\Users\\me\\.threebot\\bots\\example\\file.txt', '/Users/me/.threebot/bots/example/file.txt',
+      'library/bad\u0000.txt', 'library/bad%00.txt', 'library/bad\n.txt', 'library/report.pdf:stream', 'library/.. /secret.txt', 'library/report.pdf.',
+      'https://external.example/library/report.pdf', 'http://external.example/report.pdf', 'javascript:alert(1)', '#section',
+    ]) assert.equal(workspaceLinkPath(href, root), null, `${root} ${JSON.stringify(href)}`);
+  }
+  const windows = { workspaceRoot: 'C:\\Users\\me\\.threebot\\bots\\example', threadId: 'main' };
+  const entries = conversationLibrary([message('[Report](C:\\Users\\me\\.threebot\\bots\\example\\library\\report.html) [Again](<file:///C:/Users/me/.threebot/bots/example/library/report.html>) [Secret](C:\\Users\\me\\.threebot\\bots\\example2\\secret.html)')], windows);
+  assert.deepEqual(entries.map((entry) => [entry.id, entry.title]), [['workspace:library/report.html', 'report.html']]);
+  // A drive root is no workspace, as `/` is not.
+  for (const root of ['C:\\', 'C:/', 'C:', '\\\\server\\share']) assert.equal(workspaceLinkPath('library/report.pdf', root), null, root);
+  // A POSIX workspace keeps refusing backslashes and drive paths.
+  assert.equal(workspaceLinkPath('library\\report.pdf', rootPath), null);
+  assert.equal(workspaceLinkPath('C:/Users/me/.threebot/bots/example/library/report.pdf', rootPath), null);
+});
+
 test('conversation and workspace references merge; Pages, Media, Links and Files are distinct', () => {
   const conversation = conversationLibrary([message(`[Report](${rootPath}/library/report.html) [Again](file://${rootPath}/library/report.html) ![Image](library/photo.PNG) [Video](./library/clip.mp4) [Site](https://external.example/report.html)`)], workspace);
   const files = workspaceListingEntries({ entries: [{ path: 'library/report.html', kind: 'file' }, { path: 'library/photo.PNG', kind: 'file' }, { path: 'library/clip.mp4', kind: 'file' }, { path: 'library/subdir', kind: 'directory' }], truncated: false }, workspace);
@@ -197,6 +238,8 @@ test('a missing file snapshot disables Open and identifies the file and state to
   const card = document.querySelector('button');
   assert.ok(card?.disabled);
   assert.equal(card.getAttribute('aria-label'), 'sample.csv, Unavailable');
+  assert.equal(card.getAttribute('title'), 'sample.csv');
+  assert.equal(card.parentElement.getAttribute('title'), null);
   assert.match(card.textContent, /Unavailable/);
   assert.ok(card.parentElement.classList.contains('border-dashed'));
   await click(card);
@@ -294,6 +337,98 @@ test('signing errors and media errors expose Retry; video uses native playback c
   assert.equal(fetches.length, 0, 'native playback loads the signed URL without a JS prefetch');
   await act(async () => video.dispatchEvent(new Event('error')));
   assert.match(document.querySelector('[role="alert"]').textContent, /Couldn't open/);
+});
+
+test('a file sheet signs nothing while its machine cannot, then loads once it can and stays open after', async () => {
+  const diagnostics = [];
+  mock.method(console, 'error', (...args) => diagnostics.push(args));
+  const signings = () => calls.filter((call) => call.tag === 'assets.createUrl').length;
+  const sheet = (name, canSign, extra = {}) => mount(h(WorkspaceFileContext, { value: { ...workspace, canSign, openFile() {} } },
+    h(WorkspaceResourceViewer, { key: name, resource: { _tag: 'workspace-file', threadId: 'main', path: `library/${name}` }, title: name, onClose() {}, ...extra })));
+  for (const [name, selector] of [['notes.txt', 'pre'], ['report.html', 'iframe'], ['clip.mp4', 'video']]) {
+    calls = []; fetches = [];
+    await sheet(name, false);
+    assert.match(document.querySelector('[role="alert"]').textContent, /Couldn't open/, name);
+    assert.equal(!!button('Retry'), false, `${name}: no retry that can't pass`);
+    assert.equal(document.querySelectorAll('[aria-label="Download original file"]').length, 0, name);
+    assert.equal(signings() + fetches.length, 0, `${name}: zero signing calls`);
+
+    await sheet(name, true);
+    assert.equal(signings(), 1, `${name}: loads once the machine signs`);
+    assert.equal(document.querySelectorAll('[role="alert"]').length, 0, name);
+    const shown = document.querySelector(selector);
+    assert.ok(shown, name);
+
+    // Losing and regaining the machine leaves the open file alone.
+    for (const canSign of [false, true]) {
+      await sheet(name, canSign);
+      assert.equal(document.querySelector(selector) === shown, true, `${name}: the open file stays`);
+      assert.equal(signings(), 1, name);
+    }
+  }
+  assert.deepEqual(diagnostics, [], 'waiting for the machine is not a failure to report');
+
+  // A player that fails meanwhile offers no retry, and loads afresh once the machine signs again.
+  await sheet('clip.mp4', false);
+  await act(async () => { document.querySelector('video').dispatchEvent(new Event('error')); await flush(); });
+  assert.equal(!!button('Retry'), false);
+  assert.equal(signings(), 1);
+  await sheet('clip.mp4', true);
+  assert.equal(signings(), 2);
+  assert.ok(document.querySelector('video'));
+
+  // A message's snapshot needs no signature. Without one, its Retry asks the gateway again and still signs nothing.
+  calls = []; fetches = [];
+  fetchResponse = () => new Response('Busy', { status: 503 });
+  await sheet('memo.txt', false, { itemId: 'message' });
+  await click(button('Retry'));
+  assert.deepEqual(fetches, ['/api/file-snapshots', '/api/file-snapshots']);
+  fetchResponse = () => fetches.at(-1) === '/api/file-snapshots' ? Response.json({ snapshot: { url: '/api/file-snapshots/fixture/memo.txt' } }) : new Response('Saved words');
+  await click(button('Retry'));
+  assert.match(document.querySelector('pre').textContent, /Saved words/);
+  assert.equal(document.querySelector('[aria-label="Download original file"]').getAttribute('href'), '/api/file-snapshots/fixture/memo.txt');
+  assert.equal(signings(), 0);
+});
+
+test('a file sheet signs nothing when its machine stops signing during a lookup, on load or Retry', async () => {
+  mock.method(console, 'error', () => {});
+  const signings = () => calls.filter((call) => call.tag === 'assets.createUrl').length;
+  const busy = () => new Response('Busy', { status: 503 });
+  let release;
+  const hold = (answer) => { const open = new Promise<void>((resolve) => { release = () => act(async () => { resolve(); await flush(); await flush(); }); }); return () => open.then(answer); };
+  for (const [name, selector] of [['late.txt', 'pre'], ['late.mp4', 'video']]) {
+    calls = [];
+    const sheet = (canSign) => mount(h(WorkspaceFileContext, { value: { ...workspace, canSign, openFile() {} } },
+      h(WorkspaceResourceViewer, { key: name, resource: { _tag: 'workspace-file', threadId: 'main', path: `library/${name}` }, title: name, itemId: 'message', onClose() {} })));
+    for (const step of ['load', 'Retry']) {
+      if (step === 'Retry') {
+        // The machine signs again but the file fails, so the sheet offers Retry.
+        fetchResponse = busy;
+        rpc = async () => { throw new Error('connection lost'); };
+        await sheet(true);
+      }
+      const before = signings();
+      fetchResponse = hold(busy);
+      if (step === 'load') await sheet(true); else await click(button('Retry'));
+      await sheet(false);
+      await release();
+      assert.equal(signings(), before, `${name}: zero signing calls on ${step}`);
+      assert.match(document.querySelector('[role="alert"]').textContent, /Couldn't open/, `${name} ${step}`);
+    }
+
+    // Stopped while the signature itself was on its way: the file it names is not fetched.
+    fetchResponse = busy;
+    rpc = hold(() => ({ relativeUrl: '/assets/late' }));
+    const before = signings();
+    await sheet(true);
+    assert.equal(signings(), before + 1, name);
+    await sheet(false);
+    fetches = [];
+    await release();
+    assert.deepEqual(fetches, [], `${name}: a late signature fetches nothing`);
+    assert.equal(document.querySelectorAll(selector).length, 0, name);
+    rpc = async () => ({ relativeUrl: '/assets/late' });
+  }
 });
 
 test('Library failure is visible and retry loads deduplicated workspace media with signed playback', async () => {
@@ -447,6 +582,34 @@ test('Library uses a fixed tab order, real transcript links, Image/Video thumbna
   assert.match(links[0].textContent, /example.com/);
   await act(async () => { useApp.setState({ threadData: { main: { loaded: true, items: {}, runs: {}, requests: {} } } }); await flush(); });
   assert.equal(document.querySelectorAll('.library-row').length, 0, 'no invented links when the transcript has none');
+});
+
+test('a Library thumbnail stays when its machine stops signing, and one that failed is signed again once it can', async () => {
+  const remote = loaded.environmentT3('fixture-remote');
+  const signed = [];
+  mock.method(remote, 'call', async (tag, payload) => {
+    if (tag !== 'assets.createUrl') return { entries: [{ path: 'library/plot.png', kind: 'file' }], truncated: false };
+    signed.push(payload.resource.path);
+    return { relativeUrl: '/assets/plot-' + signed.length };
+  });
+  const direct = [{ environmentId: 'fixture-remote', route: 'direct' }];
+  const route = (machines) => act(async () => { useApp.setState({ machines }); await flush(); });
+  useApp.setState({ machines: direct });
+  await mount(h(Library, { bot: { ...bot, environmentId: 'fixture-remote' } }));
+  const thumbnail = () => container.querySelector('img[src*="/assets/plot-"]');
+  const shown = thumbnail();
+  assert.ok(shown);
+  const before = signed.length;
+  for (const machines of [null, direct, null]) {
+    await route(machines);
+    assert.ok(thumbnail() === shown, 'the same thumbnail is still drawn');
+  }
+  assert.equal(signed.length, before);
+  await act(async () => { shown.dispatchEvent(new window.Event('error')); });
+  assert.ok(!thumbnail());
+  await route(direct);
+  assert.equal(signed.length, before + 1);
+  assert.ok(thumbnail());
 });
 
 test('Library filters move with arrow keys, Home and End as one tab stop', async () => {

@@ -31,7 +31,9 @@ final class AppModel {
         didSet { PushController.shared.attach(web) }
     }
     private(set) var saved: [GatewayOrigin] = []
-    var isChangingServer = false
+    var isChangingServer = false {
+        didSet { PushController.shared.isPageVisible = !isChangingServer }
+    }
     /// True while Sign Out waits on the gateway and removes its data: changing, connecting to or
     /// forgetting a server does nothing meanwhile, and the controls for them are disabled.
     private(set) var isSigningOut = false
@@ -42,6 +44,8 @@ final class AppModel {
             store.save(origin)
         }
         saved = store.saved
+        // Before attaching: a tap that launched the app opens as soon as there is a page.
+        PushController.shared.openPage = { [weak self] target, web in self?.open(target, in: web) }
         // didSet doesn't run during init.
         PushController.shared.attach(web)
     }
@@ -171,6 +175,13 @@ final class AppModel {
     /// `threebot://open?bot=<slug>`: opens that Bot on the gateway already set up, nothing else.
     func handle(appURL: URL) {
         guard let web, let target = BotLink.target(forAppURL: appURL, on: web.origin) else { return }
+        open(target, in: web)
+    }
+
+    /// Opens a page asked for from outside it (a tapped notification, `threebot://`) and brings it in
+    /// front of Change Server. A gateway being left or signed out of opens nothing.
+    private func open(_ target: URL, in web: WebController) {
+        guard !isSigningOut, !PushController.shared.isLeaving(web) else { return }
         isChangingServer = false
         web.load(target)
     }

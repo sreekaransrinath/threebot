@@ -21,6 +21,7 @@ export type CachedView = {
   subagents: Subagent[];
   historyCursor: string | null;
   hasMoreHistory: boolean;
+  offWindowItemIds?: string[];
 };
 
 /** What the app needs to open without the gateway: the Bot list, the settings that shape the UI, and where Bots live. */
@@ -90,17 +91,41 @@ function memoryBackend(): Backend {
 
 function indexedBackend(): Backend {
   let opening: Promise<IDBDatabase> | null = null;
-  const open = () => (opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE); };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error("Another tab holds an older cache"));
-  }));
+  /** Forgets this connection, so the next read or write opens a new one. */
+  const drop = (attempt: Promise<IDBDatabase>) => { if (opening === attempt) opening = null; };
+  const open = () => {
+    if (opening) return opening;
+    const attempt = new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE); };
+      request.onsuccess = () => {
+        // iOS closes the connection of an app it keeps in the background.
+        request.result.onclose = () => drop(attempt);
+        // Another tab wants a newer version of the store: let go, or its upgrade waits for this one.
+        request.result.onversionchange = () => { request.result.close(); drop(attempt); };
+        resolve(request.result);
+      };
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error("Another tab holds an older cache"));
+    });
+    opening = attempt;
+    // One failed open must not turn the cache off for as long as the app stays open.
+    attempt.catch(() => drop(attempt));
+    return attempt;
+  };
+  const begin = async (mode: IDBTransactionMode) => {
+    const attempt = open();
+    try { return (await attempt).transaction(STORE, mode); }
+    catch (error) {
+      // A connection the browser closed without an event says so only here: open another, once.
+      if ((error as DOMException | null)?.name !== "InvalidStateError") throw error;
+      drop(attempt);
+      return (await open()).transaction(STORE, mode);
+    }
+  };
   return {
     async transact(mode, work) {
-      const db = await open();
-      const transaction = db.transaction(STORE, mode);
+      const transaction = await begin(mode);
       const objects = transaction.objectStore(STORE);
       const done = new Promise<void>((resolve, reject) => {
         transaction.oncomplete = () => resolve();
@@ -153,15 +178,30 @@ function serial<T>(work: () => Promise<T>): Promise<T> {
  */
 const GENERATION = "generation";
 let generation: Promise<string> | null = null;
+/** When this page first asked for the generation; 0 before that. */
+let firstAsked = 0;
+/** A generation starts with the time it was made. */
+const madeAt = (value: string) => parseInt(value.split("-", 1)[0] ?? "", 36);
 const newGeneration = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 function tabGeneration(): Promise<string> {
-  return (generation ??= storage().transact("readwrite", async (store) => {
+  if (generation) return generation;
+  const retry = firstAsked > 0;
+  if (!retry) firstAsked = Date.now();
+  const since = firstAsked;
+  const attempt = storage().transact("readwrite", async (store) => {
     const stored = await store.get(GENERATION);
+    // Asked again after a failed open: a generation made meanwhile may be a sign-out's, and what this page
+    // holds may belong to the account that left.
+    if (typeof stored === "string" && retry && !(madeAt(stored) < since)) throw new Error("The cache changed hands");
     if (typeof stored === "string") return stored;
     const fresh = newGeneration();
     await store.put(GENERATION, fresh);
     return fresh;
-  }));
+  });
+  generation = attempt;
+  // Not knowing the sign-in once is no reason to never ask again.
+  attempt.catch(() => { if (generation === attempt) generation = null; });
+  return attempt;
 }
 
 /** Signing out stops the cache: a pending timer or a late render must not write back what was just forgotten. */
@@ -182,6 +222,7 @@ function storage(): Backend {
 export function resetCacheForTest() {
   backend = null;
   generation = null;
+  firstAsked = 0;
   stopped = false;
   writes = Promise.resolve();
 }
@@ -200,6 +241,7 @@ export async function clearCache(): Promise<void> {
   })).catch(() => {});
   backend = null;
   generation = null;
+  firstAsked = 0;
 }
 
 const bytesOf = (value: unknown) => {
@@ -459,6 +501,14 @@ export const forgetRoom = (id: string) => forgetRecords([`room:${id}`], { delete
 /** Bytes this device kept for a file it has already shown, keyed by whatever identifies the asset. */
 export async function readAsset<T>(key: string, usable: (value: unknown) => value is T): Promise<T | null> {
   return readRecord(`asset:${key}`, usable);
+}
+
+/** Which of these assets this device keeps, by its index alone: no bytes are read. */
+export async function keptAssets(keys: string[]): Promise<Set<string>> {
+  const mine = stopped || !keys.length ? null : await tabGeneration().catch(() => null);
+  if (!mine) return new Set();
+  const index = await storage().transact("readonly", async (store) => await store.get(GENERATION) === mine ? readIndex(store) : null).catch(() => null);
+  return new Set(index && !stopped ? keys.filter((key) => fresh(index[`asset:${key}`]?.savedAt)) : []);
 }
 
 export async function writeAsset(key: string, value: unknown, owner?: string): Promise<boolean> {

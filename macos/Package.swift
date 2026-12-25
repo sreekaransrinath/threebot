@@ -7,7 +7,7 @@ let package = Package(
     products: [.executable(name: "ThreebotMac", targets: ["ThreebotMac"])],
     dependencies: [.package(path: "../mobile/ios/ThreebotCore")],
     targets: [
-        // The app's notification rules with no UI, so `swift test` checks them.
+        // The parts that work without the running app, so `swift test` checks them.
         .target(name: "ThreebotMacCore"),
         .executableTarget(name: "ThreebotMac", dependencies: ["ThreebotCore", "ThreebotMacCore"]),
         .testTarget(name: "ThreebotMacCoreTests", dependencies: ["ThreebotMacCore"]),

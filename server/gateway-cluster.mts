@@ -36,6 +36,10 @@ export interface ClusterNodeSyncDeps {
   applyFile: (rel: string, write: () => Promise<boolean>) => Promise<boolean>;
   /** Called with applied paths after node-sync's file lock is released (e.g. re-projecting shared skills). */
   onApplied?: (paths: string[]) => Promise<unknown> | unknown;
+  /** Local T3 environmentId so this host preserves its live bindings on placed Bots at the same epoch. */
+  localEnvironmentId?: () => Promise<string | null | undefined>;
+  /** Configured remote T3 routes so offline upgrade fallback never treats a paired remote host as local. */
+  configuredRoutes?: () => Promise<Record<string, unknown>>;
 }
 
 type NodeRemoteAccess = { tailscale?: {
@@ -96,6 +100,8 @@ export function createGatewayNodeSync(deps: ClusterNodeSyncDeps) {
     beforeManifest: deps.beforeManifest,
     applyFile: deps.applyFile,
     onApplied: deps.onApplied,
+    localEnvironmentId: deps.localEnvironmentId,
+    configuredRoutes: deps.configuredRoutes,
   });
 
   function syncAfter<Args extends unknown[], Result>(change: (...args: Args) => Promise<Result>) {

@@ -65,6 +65,9 @@ public final class GatewayClient: @unchecked Sendable {
            WebPolicy(origin: origin).isSignInPage(target) {
             return .accessProtected
         }
+        // A server error is not proof of another site: a proxy in front (Tailscale Serve, Cloudflare
+        // Tunnel, Caddy) answers 502, 503 or 504 while the gateway behind it is down or restarting.
+        if (500..<600).contains(response.statusCode) { throw Failure.http(response.statusCode) }
         struct Session: Decodable { let authenticated: Bool }
         guard response.statusCode == 200, let body = try? JSONDecoder().decode(Session.self, from: data) else {
             throw Failure.notThreebot

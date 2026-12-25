@@ -80,6 +80,8 @@ export type RoomSummary = {
   lastText: string;
   queued: number;
   running: boolean;
+  /** T3 threads owned by the room (current and former members); missing from older gateways and kept lists. */
+  threadIds?: string[];
 };
 
 export type RoomView = {

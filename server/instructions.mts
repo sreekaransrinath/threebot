@@ -3,11 +3,12 @@
 // Threebot owns the managed block; the owner owns the rest. This module reads and writes
 // that part with a revision check, so neither side replaces the other's text silently.
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { adoptedInstructionsSection, locateManaged, MANAGED_END, MANAGED_START, MARKER_REMOVED, ownerBudgetBytes, ownerText, PROVIDER_CUT_BYTES, renderAgentsMd, replaceCustom, RULES_END, splitManaged } from "./bot-template.mts";
 import { withFileLock } from "./file-lock.mts";
 import { writeTextAtomic } from "./memory.mts";
+import { recoverDisplacedAgentsMd } from "./node-sync.mts";
 import { budgetedTotalBytes, budgetProjectInstructions, memorySnapshotTrimCurve, projectInstructionWarning, warnProjectInstructions, type CodexInstructionFile, type MemoryTrimBudget } from "./project-instructions.mts";
 
 /** What the Instructions tab may write, and when it warns. */
@@ -333,6 +334,10 @@ const sizeOf = (target: InstructionsTarget, [largest]: Rendered[]): InstructionS
 
 /** For the Memory tab: memory is copied into the same file, so it grows the file too. */
 export async function readInstructionSize(target: InstructionsTarget): Promise<InstructionSize> {
+  if (target.kind === "agents") {
+    const file = targetFile(target);
+    if (!existsSync(file)) await withFileLock(file, () => recoverDisplacedAgentsMd(target.botDir)).catch(() => {});
+  }
   return sizeOf(target, await renderedFiles(target, target.kind === "agents" ? await readTextIfExists(targetFile(target)) : ""));
 }
 
@@ -344,6 +349,10 @@ async function current(target: InstructionsTarget) {
 
 /** What the Instructions tab loads: the owner's text, its revision, and the file's size. */
 export async function readInstructions(target: InstructionsTarget): Promise<InstructionFile> {
+  if (target.kind === "agents") {
+    const file = targetFile(target);
+    if (!existsSync(file)) await withFileLock(file, () => recoverDisplacedAgentsMd(target.botDir)).catch(() => {});
+  }
   const { existing, managed, text } = await current(target);
   const files = await renderedFiles(target, existing);
   const { file: totalFile, bytes: totalBytes, cutAt, clipped } = sizeOf(target, files);
@@ -387,6 +396,9 @@ export function saveInstructions(target: InstructionsTarget, { text, expectedRev
   if (textError) return Promise.resolve({ ok: false, code: "invalid", message: textError });
   const file = targetFile(target);
   return withFileLock(file, async () => {
+    if (target.kind === "agents" && !existsSync(file)) {
+      await recoverDisplacedAgentsMd(target.botDir).catch(() => {});
+    }
     const { existing, managed, text: before } = await current(target);
     if (!managed) return { ok: false, code: "invalid", message: "The Bot's instructions file is missing its managed block. Reload the tab." };
     if (revisionOf(before) !== expectedRevision) {

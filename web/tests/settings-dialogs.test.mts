@@ -446,6 +446,9 @@ test("Machines → This computer and Updates report metadata and retry a genuine
   assert.match(document.body.textContent, /Test computer/); assert.doesNotMatch(document.body.textContent, /T3 Code 1.2.3/, "T3 Code's version shows once, under Updates");
   await click(button("Access & system"));
   await click(button("Updates", document.querySelector("nav"))); assert.match(document.body.textContent, /Server 1.2.3 · protocol 2/);
+  // The channel comes with GET /api/system; the gateway has no GET /api/updates/channel to ask.
+  assert.ok(requests.some((r) => r.url.startsWith("/api/system")));
+  assert.ok(!requests.some((r) => r.url.startsWith("/api/updates/channel") && (r.method ?? "GET") === "GET"));
 });
 
 test("Vault announces empty and filtered results and returns focus when search is cleared", async () => {
@@ -1373,12 +1376,68 @@ test("a T3 Code that can't manage MCP servers still shows its hosted apps", asyn
   assert.deepEqual([...document.querySelectorAll("[data-app]")].map((card) => card.getAttribute("data-app")), ["gmail"], "only hosted apps can be connected here");
 });
 
+test("Vault generates only on save, with explicit site rules and no secret in the browser", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  const login = { id: "generated", type: "login", title: "example.test", domain: "example.test", hasPassword: true, botCanRead: false };
+  const defaultRequest = handleRequest;
+  handleRequest = (url, init) => url === "/api/vault/generate" ? Response.json(login) : defaultRequest(url, init);
+  await render(); await click(button("New item")); await click(button("Login"));
+  const field = (name: string) => document.querySelector<HTMLInputElement>(`.vault-field-${name} input`);
+  const writes = () => requests.filter(request => request.method === "POST");
+  await click(button("Generate password"));
+  assert.equal(button("Generate and save").disabled, true);
+  assert.equal(field("password"), null);
+  assert.equal(labeled("API token or key"), null);
+  assert.equal(button("Add website"), undefined);
+  assert.equal(field("length").value, "20");
+  await input(field("website"), "https://example.test");
+  await input(field("username-or-email"), "new-user");
+  await input(field("length"), "11");
+  assert.equal(button("Save").disabled, true);
+  await input(field("length"), "16");
+  await input(field("allowed-symbols"), "");
+  assert.equal(writes().length, 0);
+  await click(button("Generate and save"));
+  assert.deepEqual(writes().map(req => [req.url, JSON.parse(req.body)]), [
+    ["/api/vault/generate", { website: "https://example.test", username: "new-user", hints: "", length: 16, symbols: "" }],
+  ]);
+  assert.deepEqual(useApp.getState().vault, [login]);
+  assert.ok(!requests.some(req => req.url.includes("reveal=")));
+  await click(document.querySelector(".vault-items button"));
+  await click(button("Edit"));
+  assert.equal(button("Generate password"), undefined);
+});
+
+test("Vault preserves typed passwords and keeps conflicts open without retrying", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  const defaultRequest = handleRequest;
+  handleRequest = (url, init) => url === "/api/vault/generate"
+    ? Response.json({ error: "Already saved" }, { status: 409 }) : defaultRequest(url, init);
+  await render(); await click(button("New item")); await click(button("Login"));
+  const password = document.querySelector(".vault-field-password input");
+  await input(password, "typed-fixture");
+  assert.equal(button("Generate password"), undefined);
+  await input(password, "");
+  await click(button("Generate password"));
+  await click(button("Enter a password instead"));
+  assert.ok(document.querySelector(".vault-field-password input"));
+  await input(document.querySelector(".vault-field-website input"), "example.test");
+  await input(document.querySelector(".vault-field-username-or-email input"), "new-user");
+  await click(button("Generate password"));
+  await click(button("Save"));
+  assert.ok(button("Generate and save"));
+  assert.equal(document.querySelector<HTMLInputElement>(".vault-field-username-or-email input").value, "new-user");
+  assert.deepEqual(requests.filter(req => req.method === "POST").map(req => req.url), ["/api/vault/generate"]);
+  assert.deepEqual(useApp.getState().vault, []);
+});
+
 test("Vault token toggle edits the form without submitting it", async () => {
   useApp.setState({ settingsPane: "vault" }); await render(); await click(button("New item")); await click(button("Login"));
   const sheet = [...document.querySelectorAll('[role="dialog"]')].at(-1);
   const website = [...sheet.querySelectorAll("label")].find((el) => el.textContent.startsWith("Website")).querySelector("input");
   await input(website, "https://example.test"); await click(labeled("API token or key"));
   assert.equal(labeled("API token or key").getAttribute("aria-checked"), "true");
+  assert.equal(button("Generate password"), undefined);
   assert.equal(requests.filter((request) => request.method === "POST").length, 0);
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 2);
   await key(labeled("API token or key"), "Escape");
@@ -1884,4 +1943,80 @@ test("Settings Bots, New Bot and Settings search expose the agents importer dire
   assert.equal(useApp.getState().dialog === null, true, "a finished import closes New Bot instead of leaving the form open behind it");
   assert.equal(document.querySelector(".import-workspace-modal") === null, true, "the importer closes with it");
   useApp.setState({ dialog: null });
+});
+
+test("Vault collects new accounts for Apple Passwords, preserves confirmation across close, and guards post-download edits", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  window.sessionStorage.removeItem("bot.vault.apple.downloaded");
+  let on = false;
+  let waiting: { id: string; title: string; username: string; updatedAt: string; problem?: string }[] = [
+    { id: "a", title: "Jobs", username: "me", updatedAt: "2026-12-23T10:00:00.000Z" },
+    { id: "b", title: "Bank", username: "me", updatedAt: "2026-12-23T10:00:00.000Z" },
+    { id: "t", title: "Key", username: "me", updatedAt: "2026-12-23T10:00:00.000Z", problem: "API token" },
+  ];
+  const donePayloads: { ids?: string[]; items?: { id: string; updatedAt?: string }[] }[] = [];
+  let staleAppleResponse = false;
+  handleRequest = async (url, init) => {
+    if (url === "/api/vault") return Response.json({ items: [] });
+    if (url === "/api/vault/apple" && init?.method === "PUT") { on = JSON.parse(init.body).on; return Response.json({ ok: true }); }
+    if (url === "/api/vault/apple") {
+      if (staleAppleResponse) return Response.json({ ok: true });
+      return Response.json({ on, waiting: on ? waiting : [] });
+    }
+    if (url === "/api/vault/apple/export") {
+      const payload = JSON.parse(init.body);
+      assert.deepEqual(payload.ids, ["a", "b"]);
+      assert.deepEqual(payload.items, [
+        { id: "a", updatedAt: "2026-12-23T10:00:00.000Z" },
+        { id: "b", updatedAt: "2026-12-23T10:00:00.000Z" },
+      ]);
+      waiting = [...waiting, { id: "late", title: "Late", username: "me", updatedAt: "2026-12-23T10:01:00.000Z" }];
+      return new Response("csv", { headers: { "content-type": "text/csv" } });
+    }
+    if (url === "/api/vault/apple/done") {
+      const payload = JSON.parse(init.body);
+      donePayloads.push(payload);
+      const targets: { id: string; updatedAt?: string }[] = payload.items ?? (payload.ids ?? []).map((id: string) => ({ id }));
+      waiting = waiting.filter((item) => !targets.some((target) => target.id === item.id && (target.updatedAt === undefined || target.updatedAt === item.updatedAt)));
+      return Response.json({ ok: true });
+    }
+    throw new Error("Unexpected route " + url);
+  };
+  const original = window.HTMLAnchorElement.prototype.click;
+  let file = "";
+  window.HTMLAnchorElement.prototype.click = function () { file = this.download; };
+  try {
+    await render();
+    await click(document.querySelector('[role="switch"][aria-labelledby="apple-passwords"]'));
+    assert.match(document.body.textContent, /2 waiting/);
+    assert.match(document.body.textContent, /import them into Apple Passwords/i);
+    assert.doesNotMatch(document.body.textContent, /on your Mac/i);
+    assert.match(document.body.textContent, /Key can’t be imported: API token/);
+    assert.ok(!button("I imported them"), "nothing to confirm before a download");
+
+    await click(button("Download"));
+    assert.equal(file, "new-accounts-for-apple-passwords.csv");
+    assert.ok(button("I imported them"), "confirmation button appears after download");
+
+    // Simulate closing and reopening Settings after login "b" was edited post-download.
+    waiting = waiting.map((item) => item.id === "b" ? { ...item, updatedAt: "2026-12-23T10:02:00.000Z" } : item);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render();
+    assert.ok(button("I imported them"), "I imported them survives closing and reopening Settings");
+
+    // Confirming clears only unchanged downloaded item "a"; edited "b" and newly added "late" stay waiting.
+    await click(button("I imported them"));
+    assert.deepEqual(donePayloads, [{ ids: ["a"], items: [{ id: "a", updatedAt: "2026-12-23T10:00:00.000Z" }] }]);
+    assert.match(document.body.textContent, /2 waiting/);
+    assert.ok(!button("I imported them"), "confirmation resets once the downloaded snapshot is cleared");
+
+    // A malformed post-action refresh (older gateway) does not crash or corrupt the waiting list.
+    staleAppleResponse = true;
+    await click(button("Dismiss"));
+    assert.match(document.body.textContent, /2 waiting/);
+  } finally {
+    window.HTMLAnchorElement.prototype.click = original;
+    window.sessionStorage.removeItem("bot.vault.apple.downloaded");
+  }
 });

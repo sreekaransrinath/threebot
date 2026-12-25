@@ -8,6 +8,7 @@ import { workspaceFileSnapshot } from "../lib/fileSnapshots";
 import type { LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import type { ViewerImage } from "./ImageViewer";
+import { useCanSign } from "./WorkspaceResource";
 import "./ImageViewer.css";
 
 type View = { scale: number; x: number; y: number };
@@ -26,14 +27,20 @@ class SnapshotUnavailableError extends Error {
   constructor() { super("The saved snapshot is no longer available."); this.name = "SnapshotUnavailableError"; }
 }
 
-/** Draw from a message-scoped snapshot when provided; Library, linked machines and older gateways sign live. */
-async function resourceUrl(image: ViewerImage, resource: LibraryResource, scopeThreadId: string | null): Promise<string> {
+/**
+ * Draw from a message-scoped snapshot when provided; Library, linked machines and older gateways sign live.
+ * `maySign` is asked again after each await: the viewer may have closed, or its machine stopped signing, meanwhile.
+ */
+async function resourceUrl(image: ViewerImage, resource: LibraryResource, scopeThreadId: string | null, maySign: () => boolean): Promise<string> {
   if (image.snapshot && resource._tag === "workspace-file" && !resource.threadId.startsWith("environment:")) {
     const result = await workspaceFileSnapshot(image.snapshot.workspaceRoot, image.snapshot.threadId, image.snapshot.itemId, resource.path);
     if (result.kind === "ready") return result.snapshot.url;
     if (result.kind === "missing" || result.kind === "unavailable") throw new SnapshotUnavailableError();
   }
-  return signedUrl(resource, scopeThreadId);
+  if (!maySign()) throw new Error("This machine can't sign files now");
+  const url = await signedUrl(resource, scopeThreadId);
+  if (!maySign()) throw new Error("This machine can't sign files now");
+  return url;
 }
 
 /**
@@ -44,7 +51,12 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
   const [index, setIndex] = useState(() => Math.min(Math.max(initialIndex, 0), images.length - 1));
   const image = images[index];
   const scopeThreadId = image.scopeThreadId ?? galleryThreadId;
-  const [state, setState] = useState<{ kind: "loading" } | { kind: "error" } | { kind: "unavailable" } | { kind: "missing" } | { kind: "ready"; url: string }>({ kind: "loading" });
+  const canSign = useCanSign(image.resource?._tag === "attachment" ? scopeThreadId : image.resource?.threadId);
+  const canSignRef = useRef(canSign);
+  canSignRef.current = canSign;
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const [state, setState] = useState<{ kind: "loading" } | { kind: "error" } | { kind: "unavailable" } | { kind: "missing" } | { kind: "ready"; url: string; load: string }>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<View>(REST);
   const [gesturing, setGesturing] = useState(false);
@@ -56,11 +68,15 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
   const picture = useRef<HTMLImageElement>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
+  const indexRef = useRef(index);
+  indexRef.current = index;
   const close = useRef(onClose);
   close.current = onClose;
   const copyToken = useRef(0);
   const copyAbort = useRef<AbortController | null>(null);
   const copyTimer = useRef<number | undefined>(undefined);
+  /** Each Open original still waiting for its URL, with its blank tab (null when the browser blocked it). */
+  const pendingOpens = useRef(new Set<{ tab: Window | null }>());
   const many = images.length > 1;
 
   // Back closes the viewer: it pushes one entry and closes when that entry is popped. Closing any other way pops it.
@@ -98,27 +114,44 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
   }, [index]);
   useEffect(() => () => { copyAbort.current?.abort(); if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current); }, []);
 
+  // A lookup can stall for good, so its blank tab closes as soon as nobody waits for it: the viewer
+  // closed, another picture is on screen, or the machine stopped signing.
+  const cancelOpens = useCallback(() => {
+    const opens = [...pendingOpens.current];
+    pendingOpens.current.clear();
+    for (const { tab } of opens) tab?.close();
+    return opens.length > 0;
+  }, []);
+  useEffect(() => () => { cancelOpens(); }, [cancelOpens, index, image.key]);
+  useEffect(() => { if (!canSign && cancelOpens()) setActionError("failed"); }, [cancelOpens, canSign]);
+
   // Signed T3 URLs expire in minutes, so every open (and every retry) asks for a fresh one; a chat
   // message's image draws from the snapshot that message linked instead.
   const resourceKey = JSON.stringify(image.resource ?? null);
   const snapshotKey = image.snapshot ? `${image.snapshot.workspaceRoot}\0${image.snapshot.threadId}\0${image.snapshot.itemId}` : "";
+  const loadKey = JSON.stringify([resourceKey, snapshotKey, image.src, attempt, scopeThreadId]);
+  /** The load on screen, if it succeeded: its machine starting or ceasing to sign leaves it as it is, except that a copy this device kept gives way to a freshly signed picture once there is one. */
+  const loaded = useRef<string | null>(null);
   useEffect(() => {
-    if (!image.resource) { setState(image.src ? { kind: "ready", url: image.src } : { kind: "error" }); return; }
+    const shown = loaded.current === loadKey && state.kind === "ready" ? state.url : null;
+    if (shown && (!canSign || !shown.startsWith("blob:"))) return;
+    if (!shown) loaded.current = null;
+    if (!image.resource) { setState(image.src ? { kind: "ready", url: image.src, load: loadKey } : { kind: "error" }); return; }
     let live = true;
-    setState({ kind: "loading" });
+    if (!shown) setState({ kind: "loading" });
     const resource = image.resource;
-    promptly(() => resourceUrl(image, resource, scopeThreadId))
-      // Offline, the picture this device kept is drawn instead; opening or downloading the original still signs.
+    promptly(() => resourceUrl(image, resource, scopeThreadId, () => live && canSignRef.current))
+      // Offline, or while its machine can't sign, the picture this device kept is drawn instead; opening or downloading the original still signs.
       .catch(async (error) => {
         if (error instanceof SnapshotUnavailableError) throw error;
         const key = assetKey(resource as unknown as Record<string, unknown>, scopeThreadId ?? undefined);
         const copy = key ? await localAssetUrl(key) : null;
         if (copy) return copy; throw error;
       })
-      .then((url) => { if (live) setState({ kind: "ready", url }); })
-      .catch((error) => { if (live) setState(error instanceof SnapshotUnavailableError ? { kind: "unavailable" } : resource._tag === "media-file" && isPermanentAssetError(error) ? { kind: "missing" } : { kind: "error" }); });
+      .then((url) => { if (live) { loaded.current = loadKey; setState({ kind: "ready", url, load: loadKey }); } })
+      .catch((error) => { if (live && !shown) setState(error instanceof SnapshotUnavailableError ? { kind: "unavailable" } : resource._tag === "media-file" && isPermanentAssetError(error) ? { kind: "missing" } : { kind: "error" }); });
     return () => { live = false; };
-  }, [resourceKey, snapshotKey, image.src, attempt, scopeThreadId]);
+  }, [loadKey, canSign]);
 
   // Focus, Escape and a Tab trap, only while this is the top dialog. Arrow keys are handled with zoom below.
   useEffect(() => {
@@ -273,10 +306,14 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
     setActionError(null);
     if (!image.resource) { if (image.src) window.open(image.src, "_blank", "noopener,noreferrer"); return; }
     // Open the tab inside the click so pop-up blockers allow it, then point it at the fresh URL.
-    const tab = mode === "open" ? window.open("", "_blank") : null;
+    const opening = mode === "open" ? { tab: window.open("", "_blank") } : null;
+    if (opening) pendingOpens.current.add(opening);
+    const cancelled = () => opening !== null && !pendingOpens.current.has(opening);
     try {
-      const url = await resourceUrl(image, mode === "download" ? image.download ?? image.resource : image.resource, scopeThreadId);
-      if (mode === "open") {
+      const url = await resourceUrl(image, mode === "download" ? image.download ?? image.resource : image.resource, scopeThreadId, () => mounted.current && canSignRef.current && !cancelled());
+      if (opening) {
+        if (cancelled()) return;
+        const { tab } = opening;
         if (tab) { tab.opener = null; tab.location.href = url; } else window.open(url, "_blank", "noopener,noreferrer");
         return;
       }
@@ -285,8 +322,13 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
       document.body.appendChild(link);
       try { link.click(); } finally { link.remove(); }
     } catch (error) {
-      tab?.close();
-      setActionError(error instanceof SnapshotUnavailableError ? "unavailable" : "failed");
+      // Already closed, and said so if there was anyone to tell.
+      if (cancelled()) return;
+      opening?.tab?.close();
+      // Another picture is on screen by now: this one's failure isn't its caption.
+      if (indexRef.current === index) setActionError(error instanceof SnapshotUnavailableError ? "unavailable" : "failed");
+    } finally {
+      if (opening) pendingOpens.current.delete(opening);
     }
   };
 
@@ -334,15 +376,15 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
         {state.kind === "error" && <div role="alert" className="image-viewer-note"><p>Couldn't open this image. It may be unavailable or access may have expired.</p><button type="button" className="image-viewer-retry" onClick={() => setAttempt((value) => value + 1)}>Retry</button></div>}
         {state.kind === "unavailable" && <div role="alert" className="image-viewer-note"><p>This file's saved snapshot is no longer available.</p></div>}
         {state.kind === "missing" && <div role="alert" className="image-viewer-note"><p>This image isn't available: its computer can't find or show it.</p></div>}
-        {state.kind === "ready" && <img ref={picture} key={state.url} src={state.url} alt={image.alt} draggable={false} className="image-viewer-image" data-gesturing={gesturing ? "" : undefined}
+        {state.kind === "ready" && <img ref={picture} key={state.load} src={state.url} alt={image.alt} draggable={false} className="image-viewer-image" data-gesturing={gesturing ? "" : undefined}
           style={{ transform: `translate3d(${view.x + swipe}px, ${view.y}px, 0) scale(${view.scale})` }} onError={() => {
             // A signed picture that will not load (offline, expired) is drawn from this device's copy once.
             const key = image.resource && state.url.startsWith("/t3/") ? assetKey(image.resource as unknown as Record<string, unknown>, scopeThreadId ?? undefined) : null;
-            const failed = state.url;
+            const { url: failed, load } = state;
             const stillShowing = (current: { kind: string; url?: string }) => current.kind === "ready" && current.url === failed;
             if (!key) return setState((current) => stillShowing(current) ? { kind: "error" } : current);
             // Applied only if this image is still the one on screen: the user may have moved on meanwhile.
-            void localAssetUrl(key).then((copy) => setState((current) => stillShowing(current) ? (copy ? { kind: "ready", url: copy } : { kind: "error" }) : current));
+            void localAssetUrl(key).then((copy) => setState((current) => stillShowing(current) ? (copy ? { kind: "ready", url: copy, load } : { kind: "error" }) : current));
           }} />}
         {many && <>
           <button type="button" className="image-viewer-button image-viewer-nav" data-side="prev" onClick={() => go(-1)} aria-label="Previous image" title="Previous image"><ChevronLeft size={22} aria-hidden="true" /></button>

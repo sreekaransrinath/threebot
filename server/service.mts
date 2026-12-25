@@ -1,7 +1,9 @@
 ﻿// The gateway as a background service, like T3 Code's: a launchd agent on macOS and a systemd user
 // unit on Linux (or, for root on a fresh VPS, a system unit). It runs `threebot serve` from the
 // `current` runtime link (or a source checkout), so an update only swaps the link and restarts it.
-import { existsSync, realpathSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { closeSync, existsSync, openSync, realpathSync } from "node:fs";
 import { promises as fs } from "node:fs";
 import { homedir, totalmem, userInfo } from "node:os";
 import path from "node:path";
@@ -332,16 +334,148 @@ export async function createWindowsShortcut({ lnk, target, args = "", workdir, i
   return lnk;
 }
 
-/** Start the runner detached, with no console window, so `up` can return and the app keeps running. */
-export async function startWindowsGateway(spec: ServiceSpec): Promise<void> {
+/** The installed runner, or the error a restart or start gives when there is none (no `threebot up` yet). */
+function installedWindowsRunner(spec: ServiceSpec): string {
   const runner = windowsRunnerPath(spec);
   if (!existsSync(runner)) throw new Error(`Threebot's runner script is missing: ${runner}`);
+  return runner;
+}
+
+export type WindowsLaunch = { node: string; args: string[]; env: Record<string, string | undefined>; log: string };
+
+/**
+ * What a runner written by windowsRunnerScript starts, read back from it, so a restart runs exactly what
+ * the Startup shortcut does (the installed node, flags, CLI and environment), whoever asks for it. Each
+ * line is expanded the way cmd.exe expands a batch file, starting from `env`. Null for a runner in any
+ * other form.
+ */
+export function parseWindowsRunner(script: string, env: NodeJS.ProcessEnv = process.env): WindowsLaunch | null {
+  const lines = script.split(/\r?\n/);
+  if (lines[lines.length - 1] === "") lines.pop();
+  if (lines[0] !== "@echo off" || lines[1] !== "setlocal" || lines[lines.length - 1] !== "endlocal") return null;
+  const vars = new Map(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v ?? ""]));
+  const set: Record<string, string | undefined> = {};
+  for (const line of lines.slice(2, -2)) {
+    const expanded = expandBatchLine(line, vars);
+    // `set "NAME=VALUE"` takes everything up to the last quote, quotes inside included (a PATH entry such
+    // as "C:\Program Files\x"). Every quote toggles cmd.exe's quoting, though, and & | < > ^ outside a
+    // quoted stretch would split or change the line: such a line is left to cmd.exe.
+    const assignment = expanded !== null && !expanded.split('"').some((part, i) => i % 2 === 0 && /[&|<>^]/.test(part))
+      ? expanded.match(/^set "([^="]+)=(.*)"$/) : null;
+    if (!assignment) return null;
+    const key = assignment[1];
+    const value = assignment[2];
+    const upper = key.toUpperCase();
+    for (const existing of Object.keys(set)) if (existing.toUpperCase() === upper) delete set[existing];
+    // In cmd.exe, `set "NAME="` deletes NAME from the environment (re-exposing dynamic vars like %CD%).
+    if (value === "") {
+      set[key] = undefined;
+      vars.delete(upper);
+    } else {
+      set[key] = value;
+      vars.set(upper, value);
+    }
+  }
+  const run = expandBatchLine(lines[lines.length - 2] ?? "", vars)?.match(/^"([^"]+)" ((?:[^\s"&|<>^]+ )*)"([^"]+)" serve >> "([^"]+)" 2>&1$/);
+  if (!run) return null;
+  return { node: run[1], args: [...run[2].split(" ").filter(Boolean), run[3], "serve"], env: set, log: run[4] };
+}
+
+/** `env` with `overrides` on top. Windows compares names without case, so a `Path` and a `PATH` never both survive. */
+export function windowsEnv(env: NodeJS.ProcessEnv, overrides: Record<string, string | undefined>): Record<string, string> {
+  const names = new Set(Object.keys(overrides).map((name) => name.toUpperCase()));
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) if (value !== undefined && !names.has(name.toUpperCase())) out[name] = value;
+  for (const [name, value] of Object.entries(overrides)) if (value !== undefined) out[name] = value;
+  return out;
+}
+
+/** Variables cmd.exe makes up as it reads a line, unless one of that name is set. */
+const CMD_DYNAMIC_VARS = new Set(["CD", "DATE", "TIME", "RANDOM", "ERRORLEVEL", "CMDEXTVERSION", "CMDCMDLINE", "HIGHESTNUMANODENUMBER"]);
+/** Variables cmd.exe resolves dynamically even when an environment variable of the same name is set. */
+const CMD_ALWAYS_DYNAMIC_VARS = new Set(["__CD__", "__APPDIR__"]);
+
+/**
+ * One batch-file line as cmd.exe reads it: `%NAME%` becomes the variable (empty when it is unset) and
+ * `%%` a single `%`. Null for what this doesn't follow: script arguments, `%NAME:...%` edits, a lone `%`,
+ * and cmd.exe's own dynamic variables (`%CD%`, `%RANDOM%`, ...).
+ * (A PATH often holds an unexpanded entry such as `%LOCALAPPDATA%\Programs\x`, which cmd.exe expands.)
+ */
+function expandBatchLine(line: string, vars: Map<string, string>): string | null {
+  let out = "";
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] !== "%") { out += line[i]; continue; }
+    if (line[i + 1] === "%") { out += "%"; i += 1; continue; }
+    const end = line.indexOf("%", i + 1);
+    const name = end < 0 ? "" : line.slice(i + 1, end);
+    if (!name || /^[0-9*~]|:/.test(name)) return null;
+    const upper = name.toUpperCase();
+    if (CMD_ALWAYS_DYNAMIC_VARS.has(upper)) return null;
+    const value = vars.get(upper);
+    if (value === undefined && CMD_DYNAMIC_VARS.has(upper)) return null;
+    out += value ?? "";
+    i = end;
+  }
+  return out;
+}
+
+/**
+ * Start the installed runner's gateway detached, with no console window, so `up` can return and the app
+ * keeps running. Node opens gateway.log itself instead of going through cmd.exe: a console-less cmd.exe
+ * opens its `>>` file shared for reading only and hands it to the gateway as extra inheritable handles,
+ * so every process the gateway starts (the updater) kept the log locked and the next start failed.
+ */
+export async function startWindowsGateway(spec: ServiceSpec): Promise<void> {
+  const runner = installedWindowsRunner(spec);
+  // The same environment cmd.exe gave the runner before, so its lines expand the same way.
+  const base = windowsEnv(process.env, spec.env);
+  const launch = parseWindowsRunner(await fs.readFile(runner, "utf8"), base);
   const { spawn } = await import("node:child_process");
-  const child = spawn(comspecPath(), ["/d", "/s", "/c", `""${runner}""`], {
-    cwd: spec.home, detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true,
-    env: { ...process.env, ...spec.env },
-  });
+  if (!launch) {
+    // A runner edited by hand, or with batch syntax parseWindowsRunner doesn't follow: run it as it is.
+    return started(spawn(comspecPath(), ["/d", "/s", "/c", `""${runner}""`], {
+      cwd: spec.home, detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true,
+      env: base,
+    }));
+  }
+  // cmd.exe ran the runner in the home folder, so a relative log path is relative to it.
+  const out = await openWindowsLog(path.resolve(spec.home, launch.log));
+  try {
+    await started(spawn(launch.node, launch.args, {
+      cwd: spec.home, detached: true, stdio: ["ignore", out, out], windowsHide: true,
+      env: windowsEnv(base, launch.env),
+    }));
+  } finally {
+    if (typeof out === "number") closeSync(out);
+  }
+}
+
+/** Resolves once the process runs; a failure to start it (a missing node) is thrown, never left unhandled. */
+async function started(child: ChildProcess): Promise<void> {
+  try {
+    await once(child, "spawn");
+  } catch (error) {
+    throw new Error(`Couldn't start the Threebot gateway: ${error instanceof Error ? error.message : String(error)}`);
+  }
   child.unref();
+}
+
+/**
+ * gateway.log for appending. The runner's cmd.exe (logon) lets go a moment after its gateway stops, and a
+ * process that inherited the log from a gateway started the old way may hold it longer, so a busy log is
+ * waited on for a moment. A log that stays busy or can't be opened at all (read-only, say) never keeps
+ * the gateway from starting: it starts without one.
+ */
+async function openWindowsLog(file: string): Promise<number | "ignore"> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      return openSync(file, "a");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EBUSY" || attempt >= 10) return "ignore";
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
 }
 
 export async function stopWindowsGateway(spec: ServiceSpec, exec: typeof run = run): Promise<void> {
@@ -423,6 +557,7 @@ export async function restartService(spec: ServiceSpec, { platform = process.pla
   if (platform === "darwin") return exec("launchctl", ["kickstart", "-k", `${domain()}/${spec.label}`]);
   if (platform === "linux") return exec("systemctl", systemctl(spec, "restart", spec.unit));
   if (platform === "win32") {
+    installedWindowsRunner(spec);
     await stopWindowsGateway(spec, exec);
     await new Promise((r) => setTimeout(r, 500));
     await startWindowsGateway(spec);

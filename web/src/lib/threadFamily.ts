@@ -28,10 +28,17 @@ export function runOrdinal(runId: unknown, runs: Record<string, { ordinal?: numb
  * The oldest run a partially loaded thread holds rows for, or null when the whole history is loaded.
  * Records from older runs (subagents, plans) belong to rows not loaded yet and must not show at the end.
  */
-export function loadedRunFloor(items: readonly TurnItem[], runs: Record<string, { ordinal?: number }>, partial: boolean): number | null {
+export function loadedRunFloor(
+  items: readonly TurnItem[],
+  runs: Record<string, { ordinal?: number }>,
+  partial: boolean,
+  excludeIds?: readonly string[] | ReadonlySet<string>,
+): number | null {
   if (!partial) return null;
+  const excluded = excludeIds ? (excludeIds instanceof Set ? excludeIds : new Set(excludeIds)) : null;
   let floor: number | null = null;
   for (const item of items) {
+    if (excluded?.has(item.id)) continue;
     const ordinal = runOrdinal(item.runId, runs);
     if (ordinal !== null && (floor === null || ordinal < floor)) floor = ordinal;
   }
@@ -44,9 +51,17 @@ const taskItems = new WeakMap<object, TurnItem>();
  * Records without a row are placed where they started, after the last row that started before them, not at the end.
  * runFloor: in a partly loaded thread, records from older runs, or that started before the oldest loaded row, are left out.
  */
-export function supplementSubagents(items: TurnItem[], agents: unknown[], threadId: string, runFloor: number | null = null): TurnItem[] {
+export function supplementSubagents(
+  items: TurnItem[],
+  agents: unknown[],
+  threadId: string,
+  runFloor: number | null = null,
+  excludeIds?: readonly string[] | ReadonlySet<string>,
+): TurnItem[] {
+  const excluded = excludeIds ? (excludeIds instanceof Set ? excludeIds : new Set(excludeIds)) : null;
   const represented = new Set(items.filter(item => item.type === "subagent").map(item => item.subagentId));
   const timeline = items.flatMap(item => {
+    if (excluded?.has(item.id)) return [];
     const at = Date.parse(item.startedAt ?? "");
     return Number.isFinite(at) ? [[at, item.ordinal] as const] : [];
   }).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -229,18 +244,20 @@ export function variantShape(parent: string, id: string) {
   return shapes[hash % shapes.length];
 }
 
-export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "avatarPetdex" | "avatarAnimation" | "material"> {
+/** A conversation with the Bot itself, main or topic (topicsOf's keys), keeps the Bot's own look; whatever it starts gets a variant. */
+export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>, topics: ReadonlySet<string> = new Set()): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "avatarPetdex" | "avatarAnimation" | "material"> {
   const ancestors: string[] = [];
   const seen = new Set<string>();
   let current: string | null = threadId;
-  while (current && current !== bot.mainThreadId && !seen.has(current)) {
+  const own = (id: string) => id === bot.mainThreadId || topics.has(id);
+  while (current && !own(current) && !seen.has(current)) {
     seen.add(current);
     ancestors.unshift(current);
     current = threads[current]?.lineage.parentThreadId ?? null;
   }
   let shape = bot.shape;
   for (const id of ancestors) shape = variantShape(shape, id);
-  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(threadId === bot.mainThreadId && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}), ...(threadId === bot.mainThreadId && bot.avatarPetdex ? { avatarPetdex: bot.avatarPetdex } : {}), ...(threadId === bot.mainThreadId && bot.avatarAnimation ? { avatarAnimation: bot.avatarAnimation } : {}) };
+  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(own(threadId) && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}), ...(own(threadId) && bot.avatarPetdex ? { avatarPetdex: bot.avatarPetdex } : {}), ...(own(threadId) && bot.avatarAnimation ? { avatarAnimation: bot.avatarAnimation } : {}) };
 }
 
 export function localAncestors(threadId: string, threads: Record<string, ThreadShell>) {

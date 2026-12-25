@@ -578,8 +578,12 @@ export function createT3ExtendedRpc(options: T3ExtendedRpcOptions) {
   };
 
   // P1
-  const usageLimits = async (): Promise<ProviderUsageLimit[]> =>
-    list(await guarded<unknown>("providerUsageLimits", "server.getProviderUsageLimits"), "limits").flatMap((raw) => readUsageLimit(raw) ?? []);
+  const usageLimits = async (): Promise<ProviderUsageLimit[]> => {
+    const value = await guarded<unknown>("providerUsageLimits", "server.getProviderUsageLimits");
+    const raw = Array.isArray(value) ? value : isRecord(value) && Array.isArray(value.limits) ? value.limits : null;
+    if (raw === null) throw failure("T3 returned no usage limits", 502);
+    return raw.flatMap((item) => readUsageLimit(item) ?? []);
+  };
   const consumeResetCredit = async (instanceId: string): Promise<{ consumed: boolean }> => {
     const value = await guarded<unknown>("consumeResetCredit", "provider.consumeResetCredit", { instanceId });
     return { consumed: !isRecord(value) || value.consumed !== false };

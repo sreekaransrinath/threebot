@@ -454,6 +454,17 @@ test("a Bot's own list never shows the bot or executor servers Threebot writes f
   assert.deepEqual(Object.keys(t3.settings.projectSettingsOverrides['project-main'].mcpServers).sort(), ['bot', 'docs', 'executor', 'work']);
 });
 
+test("the my-browser server Threebot writes stays out of the list, one of the user's with that name doesn't", async () => {
+  const entry = (url: string) => ({ 'my-browser': { enabled: true, transport: { type: 'http', url, headers: [] } } });
+  const t3 = fakeT3({ projectSettingsOverrides: {
+    ours: { mcpServers: entry('http://127.0.0.1:3000/mcp/browser') },
+    theirs: { mcpServers: entry('http://127.0.0.1:3792/mcp') },
+  } });
+  const list = await createMcpServers({ rpc: t3.rpc, mcpTool: async () => ({}) }).list();
+  assert.deepEqual(Object.keys(list.projects.ours ?? {}), []);
+  assert.deepEqual(Object.keys(list.projects.theirs!), ['my-browser']);
+});
+
 test('per-project gatewayServers forwards projectId, requires matching echo, and rejects invalid ids', async () => {
   const sent: { env?: string | null; tag: string; payload: any }[] = [];
   let reply: any = {};

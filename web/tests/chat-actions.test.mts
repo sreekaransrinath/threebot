@@ -783,7 +783,7 @@ test("an unavailable guest dialog leaves the chat intact and retries only when r
   const shares = mock.method(t3Extensions, "guestShares", async () => ({ supported: true, links: [] }));
   await act(async () => {
     root.render(h("div", null, h("textarea", { defaultValue: "Unsent" }),
-      h(ChatActions, { bot, threadId: "main", archived: false, offline: false })));
+      h(ChatActions, { bot, threadId: "main", topics: [], archived: false, offline: false })));
   });
   const draft = host.querySelector("textarea");
   const openMenu = () => click(host.querySelector(".chat-actions"));

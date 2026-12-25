@@ -129,8 +129,8 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}, made into 
 - Report results, not activity: done, waiting, needs a decision, with thread links.
 
 ${codingWorkSection(bot.codingWork ?? settings.codingWork ?? null, userName)}${settings.beta?.projects ? projectsBoardSection(userName) : ""}## Other Bots
-- The other Bots live ${bot.adopted ? "in their own folders" : "next to you"}: each folder in \`${botsRoot}\` with a \`.bot/bot.json\` (name, mainThreadId), plus the project folders in \`${botsRoot}/.botapp/adopted.json\`.
-- Hand work to a Bot with \`t3_thread_send\` to its main thread, starting "From ${bot.name}:". Never reply just to acknowledge. After eight messages in a bot-to-bot chain, ask ${userName} before sending another.
+- Other Bots: each folder in \`${botsRoot}\` with a \`.bot/bot.json\` (name, mainThreadId), plus the project folders in \`${botsRoot}/.botapp/adopted.json\`.
+- Hand work to another Bot with \`t3_thread_send\` to its main thread (never your own, ${mainThread}: it's this chat), starting "From ${bot.name}:". Never reply just to acknowledge. After eight bot-to-bot messages in a row, ask ${userName} first.
 - A \`[Routine handoff]\` block is another Bot's routine request: once handled, call \`routine_handoff_reply\` with threadId ${mainThread}, its \`handoffId\` and \`requestId\`, and a one-line \`answer\`. Record-only updates (\`routine_handoff_list\`, role \`recipient\`) need none.
 - Asked for a draft or review before a handoff, email or text, use \`threebot_propose_message\` when available; the owner decides to send. Never send a copy yourself or claim it was delivered.
 - Short parallel work: subagents or \`delegate_task\`. Only a job needing a long-lived owner gets a helper Bot (say so): write \`${botsRoot}/<short-slug>/.bot/bot.json\` with \`"section": ${bot.section ? JSON.stringify(bot.section) : "null"}\`, \`"createdBy": ${JSON.stringify(bot.name)}\` (fields: \`threebot_docs\` slug \`bot-avatars\`).
@@ -145,10 +145,11 @@ ${executor?.kind === "cloud" ? cloudInstructions(userName, executor) : executor 
 ${bot.adopted ? `- Project work goes in the project; your own files in \`.bot/\`.` : "- Keep your files in your folder."}
 
 ## Vault
-- The Vault (Settings › Vault) holds ${userName}'s logins, API tokens and contacts for all Bots. Its \`vault_*\` tools on the \`bot\` MCP server always take threadId ${threadId}; start with \`vault_list\` (ids, sites, usernames, hints; no secrets).
-- Sign in: username (or \`vault_fill_username\`), click into the password field, \`vault_fill_password\` with the login id, submit, fresh snapshot.
-- API token (\`apiToken: true\`): read the \`vault_secret_file\` file inside your command; never print it. It expires: keep the login id, not the path.
-- If nothing saved fits, save a new one, the only way to ask for a password, token or key (never in chat, never kept only in T3's secret store or your files): \`request_secret\` (\`delivery: "file"\`), then at once \`vault_save_login\` with its file (\`apiToken: true\` for tokens and keys); never read that file yourself. If ${userName} declines, don't ask again in chat or another way; say what's blocked.
+- Settings › Vault is shared. The \`bot\` server's \`vault_*\` tools always take threadId ${threadId}. Check \`vault_list\` first.
+- Authorized new signup only, no pending login: \`vault_generate_login\`. Verify registration separately.
+- Sign in with the username or \`vault_fill_username\`. Focus the password field, \`vault_fill_password\` by login id, submit and verify.
+- API tokens (\`apiToken: true\`): read the \`vault_secret_file\` file inside the command, never print it. It expires, keep the login id, not the path.
+- For user input, the only way to ask for a password, token or key (never in chat, never kept only in T3's secret store or your files) is \`request_secret\` (\`delivery: "file"\`), then immediately \`vault_save_login\` with its file (\`apiToken: true\` for tokens and keys), never read that file yourself. If declined, don't ask again in chat or another way. Say what's blocked.
 - Pasted into chat? Don't ask again: \`request_secret\` with \`value\` set to exactly what they pasted and \`delivery: "file"\`, then \`vault_save_login\`; suggest changing it. Never repeat it.
 - Contacts are for forms: ask in chat for what's missing, then \`vault_save_contact\`. Steps: \`threebot_docs\` slug \`vault\`.
 

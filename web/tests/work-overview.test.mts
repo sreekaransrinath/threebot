@@ -300,3 +300,29 @@ test("a Bot's proposed draft is a Needs you row while its chat can show it", () 
   const failure: WorkRow = { id: "main", title: "Chat", bot: alpha, inApp: true, group: "needs", status: "Failed", request: null, at: "2026-11-29T12:00:00.000Z", startedAt: null, endedAt: null };
   assert.deepEqual([failure, ...rows].sort(compareWork)[3], failure, "drafts rank with requests, before failures");
 });
+
+test("workState reports pending counts when a shell carries multiple pending requests and omits count for a single request", () => {
+  const single = workState(shell("one", { pendingRuntimeRequest: { id: "q-1", kind: "user_input", blocking: false } }));
+  assert.deepEqual(single?.group === "needs" ? single.request : null, { kind: "inline", id: "q-1" });
+
+  const multiFromIds = workState(shell("many", {
+    pendingRuntimeRequest: { id: "q-1", kind: "user_input", blocking: false },
+    pendingQuestionRequestIds: ["q-1", "q-2", "q-3"],
+  }));
+  assert.deepEqual(multiFromIds?.group === "needs" ? multiFromIds.request : null, { kind: "inline", id: "q-1", count: 3 });
+
+  const idsOnly = workState(shell("ids-only", {
+    pendingRuntimeRequest: null,
+    pendingQuestionRequestIds: ["q-1", "q-2"],
+  }));
+  assert.deepEqual(idsOnly?.group === "needs" ? idsOnly.request : null, { kind: "inline", id: "q-1", count: 2 });
+
+  const withToolCall = workState(shell("with-tool", {
+    pendingRuntimeRequest: { id: "q-1", kind: "user_input", blocking: false },
+    pendingRuntimeRequests: [
+      { id: "q-1", kind: "user_input", blocking: false },
+      { id: "tool-1", kind: "dynamic_tool_call", blocking: false },
+    ],
+  }));
+  assert.deepEqual(withToolCall?.group === "needs" ? withToolCall.request : null, { kind: "inline", id: "q-1" }, "automatic dynamic_tool_call is filtered out");
+});

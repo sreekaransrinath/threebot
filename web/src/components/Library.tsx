@@ -1,9 +1,9 @@
-import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { FileText, Globe, Image, Video, PanelsTopLeft, Library as LibraryIcon, Search } from "lucide-react";
 import clsx from "clsx";
 import { useT } from "../i18n";
 import { botMainThreadKey } from "../lib/botThreads";
-import { useApp, watchThread } from "../store";
+import { signsFiles, useApp, watchThread } from "../store";
 import { botLibraryDir, conversationLibrary, filterLibraryEntries, libraryAge, libraryGroups, mergeLibraryEntries, workspaceListingEntries, type LibraryEntry } from "../lib/library";
 import { listLibraryFiles, isLibraryPage } from "../lib/librarySearch";
 import { workspaceFileKind } from "../lib/workspaceLinks";
@@ -93,13 +93,19 @@ function LibraryThumbnail({ item, threadId }: { item: Exclude<LibraryEntry, { ki
   const [failed, setFailed] = useState(false);
   const resourceKey = JSON.stringify(item.resource);
   const video = item.detail === "Video" || workspaceFileKind(item.title) === "video";
+  const signs = useApp((s) => signsFiles(threadId, s.machines));
+  /** The thumbnail on screen: its machine starting or ceasing to sign leaves it as it is. */
+  const loaded = useRef<string | null>(null);
+  const loadKey = `${threadId}:${resourceKey}`;
   useEffect(() => {
+    if (loaded.current === loadKey) return;
+    loaded.current = null;
     let live = true;
     setUrl(null); setFailed(false);
-    void workspaceAssetUrl(item.resource, threadId).then(url => { if (live) setUrl(url); }).catch(() => { if (live) setFailed(true); });
+    void workspaceAssetUrl(item.resource, threadId).then(url => { if (live) { loaded.current = loadKey; setUrl(url); } }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
-  }, [resourceKey, threadId]);
+  }, [loadKey, signs]);
   if (!url || failed) return video ? <Video size={20} /> : <Image size={20} />;
-  const props = { src: url, className: "size-6 rounded-md object-cover", onError: () => setFailed(true) };
+  const props = { src: url, className: "size-6 rounded-md object-cover", onError: () => { loaded.current = null; setFailed(true); } };
   return video ? <video {...props} muted playsInline preload="metadata" aria-hidden="true" /> : <img {...props} alt="" loading="lazy" />;
 }

@@ -53,6 +53,13 @@ export function liveTranscript() {
 
 export type LiveDictation = { stop: () => void; cancel: () => void; readonly active?: boolean };
 
+/**
+ * After Stop, a connection that sends and receives nothing for this long is dead. It covers the 8 s the
+ * gateway gives the last phrase (cloud-transcription.mts) and audio the system still holds on a slow uplink.
+ */
+const FINISH_WAIT_MS = 30_000;
+const LOST_ENDING = "The connection dropped before the last words arrived.";
+
 export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd, signal }: {
   lang: string;
   onText: (text: string) => void;
@@ -81,6 +88,7 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
   let stopped = false;
   let cancelled = false;
   let failed = false;
+  let finishing: ReturnType<typeof setTimeout> | undefined;
   let settleStartup!: () => void;
   const startupSettled = new Promise<void>((resolve) => { settleStartup = resolve; });
 
@@ -98,6 +106,7 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     ended = true;
     cleanupAbort();
     clearTimeout(limit);
+    clearTimeout(finishing);
     releaseAudio();
     settleStartup();
     onEnd();
@@ -109,6 +118,7 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     early.length = 0;
     cleanupAbort();
     clearTimeout(limit);
+    clearTimeout(finishing);
     socket.onopen = null;
     socket.onmessage = null;
     socket.onclose = null;
@@ -124,6 +134,7 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     early.length = 0;
     cleanupAbort();
     clearTimeout(limit);
+    clearTimeout(finishing);
     socket.onopen = null;
     socket.onmessage = null;
     socket.onclose = null;
@@ -131,12 +142,33 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     try { socket.close(); } catch { /* already closed */ }
     settleStartup();
   };
+  const askToFinish = () => {
+    if (ended || cancelled || signal?.aborted) return;
+    socket.send(JSON.stringify({ type: "stop" }));
+    waitForClose();
+  };
+  const waitForClose = () => {
+    clearTimeout(finishing);
+    if (ended) return;
+    let queued = socket.bufferedAmount;
+    let quiet = 0;
+    const check = () => {
+      if (ended || cancelled || signal?.aborted) return;
+      quiet = socket.bufferedAmount < queued ? 0 : quiet + 1_000; // Recorded audio may still be going out.
+      queued = socket.bufferedAmount;
+      if (quiet < FINISH_WAIT_MS) { finishing = setTimeout(check, 1_000); return; }
+      if (!failed) onError(LOST_ENDING);
+      cancel();
+    };
+    finishing = setTimeout(check, 1_000);
+  };
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    clearTimeout(limit);
     releaseAudio();
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "stop" }));
-    else if (socket.readyState === WebSocket.CONNECTING) socket.addEventListener("open", () => { if (!cancelled && !signal?.aborted) socket.send(JSON.stringify({ type: "stop" })); }, { once: true });
+    if (socket.readyState === WebSocket.OPEN) askToFinish();
+    else if (socket.readyState === WebSocket.CONNECTING) { waitForClose(); socket.addEventListener("open", askToFinish, { once: true }); }
     else end();
   };
 
@@ -162,6 +194,7 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
   };
   socket.onmessage = (message) => {
     if (cancelled || signal?.aborted) return;
+    if (stopped) waitForClose();
     let event: { type?: string; item?: string; previous?: string | null; text?: string; message?: string };
     try { event = JSON.parse(String(message.data)); } catch { return; }
     if (event.type === "committed" && event.item) {
@@ -171,12 +204,14 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     }
     else if (event.type === "delta" && event.item) { transcript.delta(event.item, event.text ?? ""); onText(transcript.toString()); }
     else if (event.type === "done" && event.item) { transcript.done(event.item, event.text ?? ""); onText(transcript.toString()); }
-    else if (event.type === "limit") onLimit();
+    else if (event.type === "limit") { if (!stopped) onLimit(); }
     else if (event.type === "error") { failed = true; onError(event.message ?? "Live dictation failed."); }
   };
   socket.onclose = (event) => {
+    clearTimeout(limit);
+    clearTimeout(finishing);
     if (cancelled || signal?.aborted) return;
-    if (!failed && !stopped && event.code !== 1000) onError(event.code === 1006 ? "Couldn't start live dictation. Check Settings › Beta." : `Live dictation stopped (${event.code}).`);
+    if (!failed && event.code !== 1000) onError(stopped ? LOST_ENDING : event.code === 1006 ? "Couldn't start live dictation. Check Settings › Beta." : `Live dictation stopped (${event.code}).`);
     end();
   };
   const limit = setTimeout(() => { if (cancelled || signal?.aborted) return; onLimit(); stop(); }, MAX_LIVE_SECONDS * 1000);

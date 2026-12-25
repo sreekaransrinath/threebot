@@ -216,6 +216,8 @@ export function RequestSeal({ kind, status, label = "Threebot request", classNam
 
 export type RequestReceiptProps = {
   kind: RequestKind;
+  /** Keep a single free-text answer readable without opening the details. */
+  fullAnswer?: string;
   /** Explicit 1-line summary, or omit when providing `receipt` to auto-format. */
   summary?: string;
   /** Structured receipt data used to auto-format summary and status icon. */
@@ -251,6 +253,7 @@ function receiptIcon(kind: RequestKind, tone: ReceiptTone) {
  */
 export function RequestReceipt({
   kind,
+  fullAnswer,
   summary,
   receipt,
   tone,
@@ -308,9 +311,14 @@ export function RequestReceipt({
         >
           {receiptIcon(kind, resolvedTone)}
         </span>
-        <span className="min-w-0 flex-1 truncate text-muted" title={resolvedSummary}>
-          {resolvedSummary}
-        </span>
+        {fullAnswer && !expanded ? (
+          // Mirrors formatReceiptSummary's `Answered '...'` phrasing without truncating or collapsing newlines.
+          <span className="min-w-0 flex-1 whitespace-pre-wrap text-sm text-fg [overflow-wrap:anywhere]">{statusLabel} '{fullAnswer}'</span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-muted" title={resolvedSummary}>
+            {resolvedSummary}
+          </span>
+        )}
         {hasDetails && (
           <>
             <span aria-hidden="true" className="shrink-0 text-faint"> · </span>

@@ -6,8 +6,8 @@
 //   {"items":[...], "updatedAt": iso, "sources":{...}}
 // Writes are atomic (temp file + fsync + rename) and serialized.
 //
-// Never log or return passwords from here except through get(id, {reveal:true}) and exportCsv().
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+// Never log or return passwords from here except through get(id, {reveal:true}), exportCsv() and exportApple().
+import { createCipheriv, createDecipheriv, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
@@ -68,7 +68,11 @@ export interface OnePasswordSource { token: string; vaultId: string; vaultName: 
 interface VaultSourceState { onepassword?: OnePasswordSource }
 /** What the app may see of a connected source: which vault, when it was last pulled, never the token. */
 export interface SourceSummary { id: "1password"; vaultId: string; vaultName: string; lastPullAt: string | null }
-interface VaultPayload { items?: unknown; updatedAt?: string; sources?: unknown }
+/** New logins waiting to be imported into Apple Passwords. Only ids: the login itself stays in items. */
+interface AppleQueue { on: boolean; ids: string[] }
+export interface AppleWaiting { id: string; title: string; username: string; updatedAt: string; problem?: string }
+export type AppleTarget = string | { id: string; updatedAt?: string };
+interface VaultPayload { items?: unknown; updatedAt?: string; sources?: unknown; apple?: unknown }
 type RepeatedField = "website" | "email" | "phone";
 /** An item as the app list and Bots see it; logins also carry where they fill and whether a password is saved. */
 export interface RedactedItem extends VaultItem { domain?: string; hasPassword?: boolean }
@@ -242,8 +246,33 @@ function normalize(input: VaultInput, existing: VaultItem | null = null): VaultI
     out.kind ??= "home";
     if (!out.title) out.title = out.label || out.name || out.email || "Contact info";
   }
-  out.updatedAt = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  const prevMs = existing?.updatedAt ? Date.parse(existing.updatedAt) : Number.NaN;
+  out.updatedAt = Number.isFinite(prevMs) && nowIso <= existing!.updatedAt!
+    ? new Date(prevMs + 1).toISOString()
+    : nowIso;
   return out;
+}
+
+/** Only the Vault handles the generated value. A site can limit length or allowed punctuation. */
+function generatePassword(length: unknown = 20, symbols: unknown = "!@#$%*-_?"): string {
+  if (typeof length !== "number" || !Number.isInteger(length) || length < 12 || length > 64) {
+    throw httpError(400, "Choose a password length from 12 to 64.");
+  }
+  if (typeof symbols !== "string" || symbols.length > 32 || /[a-zA-Z0-9]|[^\x21-\x7e]/.test(symbols)) {
+    throw httpError(400, "Use only ASCII punctuation for symbols or leave them empty.");
+  }
+  const groups = ["ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789"];
+  if (symbols) groups.push([...new Set(symbols)].join(""));
+  const alphabet = groups.join("");
+  const pick = (choices: string) => choices[randomInt(choices.length)]!;
+  const chars = groups.map(pick);
+  while (chars.length < length) chars.push(pick(alphabet));
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j]!, chars[i]!];
+  }
+  return chars.join("");
 }
 
 /** What the app list and Bots may see: everything except the password. */
@@ -314,7 +343,37 @@ function readSources(raw: unknown): VaultSourceState {
  * What a mutation hands back: the next item list, the sources to store beside it, and the caller's
  * result. Sources are only published once the write lands, so memory never runs ahead of the file.
  */
-type Mutation<T> = { next: VaultItem[]; nextSources?: VaultSourceState; result: T };
+type Mutation<T> = { next: VaultItem[]; nextSources?: VaultSourceState; nextApple?: AppleQueue; /** A login that didn't exist before, to queue for Apple Passwords. */ created?: VaultItem; result: T };
+
+function readApple(raw: unknown): AppleQueue {
+  const apple = raw as Partial<AppleQueue> | null | undefined;
+  return { on: apple?.on === true, ids: Array.isArray(apple?.ids) ? apple.ids.filter((id) => typeof id === "string") : [] };
+}
+
+function parseAppleTargets(targets: unknown): { id: string; updatedAt?: string }[] | null {
+  if (!Array.isArray(targets)) return null;
+  const parsed: { id: string; updatedAt?: string }[] = [];
+  for (const entry of targets) {
+    if (typeof entry === "string") {
+      parsed.push({ id: entry });
+    } else if (entry && typeof entry === "object" && typeof (entry as { id?: unknown }).id === "string") {
+      const updatedAt = (entry as { updatedAt?: unknown }).updatedAt;
+      if (updatedAt !== undefined && typeof updatedAt !== "string") return null;
+      parsed.push(updatedAt !== undefined ? { id: (entry as { id: string }).id, updatedAt } : { id: (entry as { id: string }).id });
+    } else {
+      return null;
+    }
+  }
+  return parsed;
+}
+
+/** Why Apple Passwords can't take this login, or undefined when it can. */
+function appleProblem(item: VaultItem): string | undefined {
+  if (item.botCanRead) return "API token";
+  if (!siteDomain(item.website)) return "No website";
+  if (!item.username) return "No username";
+  if (!item.password) return "No password";
+}
 
 /**
  * Which saved login an imported one updates: the upstream item it came from first, then site and
@@ -382,6 +441,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
   let items: VaultItem[] | null = null;
   // Sources load and clear with items: a node-synced vault.enc must apply without a restart.
   let sources: VaultSourceState = {};
+  let apple: AppleQueue = readApple(null);
   // Bumped whenever the saved source changes, so a pull in flight knows a disconnect beat it home.
   let sourceRevision = 0;
   let queue: Promise<unknown> = Promise.resolve();
@@ -405,6 +465,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     if (raw === null) {
       items = [];
       sources = {};
+      apple = readApple(null);
       return items;
     }
     let envelope;
@@ -416,26 +477,29 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     const payload = decrypt(key, envelope);
     items = Array.isArray(payload.items) ? payload.items : [];
     sources = readSources(payload.sources);
+    apple = readApple(payload.apple);
     return items;
   }
 
-  async function save(next: VaultItem[], nextSources: VaultSourceState = sources) {
+  async function save(next: VaultItem[], nextSources: VaultSourceState, nextApple: AppleQueue) {
     // load() always runs first (in mutate), so the key is set.
-    const envelope = encrypt(key!, { items: next, ...(nextSources.onepassword ? { sources: nextSources } : {}), updatedAt: new Date().toISOString() });
+    const envelope = encrypt(key!, { items: next, ...(nextSources.onepassword ? { sources: nextSources } : {}), ...(nextApple.on || nextApple.ids.length ? { apple: nextApple } : {}), updatedAt: new Date().toISOString() });
     await writeAtomic(file, JSON.stringify(envelope) + "\n");
     // Published only after the file is written: a failed write leaves both as they were.
     items = next;
     if (nextSources !== sources) sourceRevision++;
     sources = nextSources;
+    apple = nextApple;
   }
 
   /** Runs fn(items) → next items under a lock and persists the result. */
   function mutate<T>(fn: (items: VaultItem[]) => Mutation<T>): Promise<T> {
     const run = queue.then(async () => {
       const current = await load();
-      const { next, nextSources, result } = await fn(current.slice());
+      const { next, nextSources, nextApple = apple, created, result } = await fn(current.slice());
       if (next.length > MAX_ITEMS) throw httpError(400, `The vault holds at most ${MAX_ITEMS} items.`);
-      await save(next, nextSources ?? sources);
+      const queued = created?.type === "login" && nextApple.on ? { ...nextApple, ids: [...nextApple.ids, created.id] } : nextApple;
+      await save(next, nextSources ?? sources, queued);
       return result;
     });
     queue = run.catch(() => {});
@@ -462,7 +526,32 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     create(input?: VaultInput | null) {
       return mutate((all) => {
         const item = normalize(input ?? {});
-        return { next: [...all, item], result: redact(item) };
+        return { next: [...all, item], created: item, result: redact(item) };
+      });
+    },
+    /** Create only. Check aliases and write inside the same queue, including when the app and a Bot race. */
+    generateLogin(input: VaultInput) {
+      return mutate((all) => {
+        if (!input || Object.keys(input).some(key => !["website", "username", "title", "hints", "length", "symbols"].includes(key))) {
+          throw httpError(400, "Generate a new website login using only site, username, title, hints and password rules.");
+        }
+        const { website, username, title, hints, length, symbols } = input;
+        const site = typeof website === "string" && website.length <= 2000 ? parseSite(website) : null;
+        if (!site || site.protocol !== "https:" || site.username || site.password || /[\\\s@?#]/.test(website.trim())) {
+          throw httpError(400, "Enter an HTTPS website without credentials, a query or a fragment.");
+        }
+        if (typeof username !== "string" || !username.trim() || username.length > MAX_FIELD) {
+          throw httpError(400, "Enter a username or email.");
+        }
+        const domain = siteDomain(site.origin);
+        const user = username.trim().toLowerCase();
+        if (all.some((x) => x.type === "login" && x.username?.toLowerCase() === user &&
+          repeatedValues(x, "website").some((alias) => siteDomain(alias) === domain))) {
+          throw httpError(409, "A login already exists for this site and username. Check the saved login in Vault.");
+        }
+        const item = normalize({ type: "login", website: site.origin, username, title, hints, botCanRead: false });
+        item.password = generatePassword(length, symbols);
+        return { next: [...all, item], created: item, result: redact(item) };
       });
     },
     update(id: string, patch?: VaultInput | null) {
@@ -478,7 +567,8 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
       return mutate((all) => {
         const next = all.filter((x) => x.id !== id);
         if (next.length === all.length) throw httpError(404, "Not found");
-        return { next, result: { ok: true } };
+        const nextApple = apple.ids.includes(id) ? { ...apple, ids: apple.ids.filter((queued) => queued !== id) } : apple;
+        return { next, nextApple, result: { ok: true } };
       });
     },
     /**
@@ -490,7 +580,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
         const item = normalize({ ...(input ?? {}), type: "login" });
         const domain = siteDomain(item.website);
         const i = all.findIndex((x) => x.type === "login" && domain && repeatedValues(x, "website").some(site => siteDomain(site) === domain) && (x.username ?? "") === (item.username ?? ""));
-        if (i === -1) return { next: [...all, item], result: { item: redact(item), updated: false } };
+        if (i === -1) return { next: [...all, item], created: item, result: { item: redact(item), updated: false } };
         const patch: VaultInput = { ...input, ...("title" in (input ?? {}) ? {} : { title: all[i].title }) };
         // A password refresh through any already-saved site keeps the site's order.
         if (!("websites" in patch) && repeatedValues(all[i], "website").some(site => siteDomain(site) === domain)) delete patch.website;
@@ -528,6 +618,55 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     },
     /** Changes whenever the saved source does, so a pull can tell whether a disconnect happened. */
     sourceRevision: () => sourceRevision,
+    /** New logins waiting for Apple Passwords, each with the reason when it can't go. */
+    async appleQueue(): Promise<{ on: boolean; waiting: AppleWaiting[] }> {
+      const all = await load();
+      const waiting = all.filter((x) => apple.ids.includes(x.id)).map((x) => {
+        const problem = appleProblem(x);
+        return { id: x.id, title: x.title ?? "", username: x.username ?? "", updatedAt: x.updatedAt ?? "", ...(problem ? { problem } : {}) };
+      });
+      return { on: apple.on, waiting };
+    },
+    /** Off stops adding new logins; the ones already waiting stay. */
+    setApple(on: boolean) {
+      return mutate((all) => ({ next: all, nextApple: { ...apple, on }, result: { ok: true } }));
+    },
+    /** Takes logins off the waiting list. One saved meanwhile isn't in `targets`, and one edited after download keeps waiting. */
+    clearApple(targets: unknown) {
+      const parsed = parseAppleTargets(targets);
+      if (!parsed) throw httpError(400, "ids must be a list.");
+      return mutate((all) => {
+        const byId = new Map(all.map((item) => [item.id, item]));
+        const clear = new Set<string>();
+        for (const target of parsed) {
+          if (target.updatedAt === undefined) {
+            clear.add(target.id);
+          } else {
+            const current = byId.get(target.id);
+            if (!current || (current.updatedAt ?? "") === target.updatedAt) clear.add(target.id);
+          }
+        }
+        return { next: all, nextApple: { ...apple, ids: apple.ids.filter((id) => !clear.has(id)) }, result: { ok: true } };
+      });
+    },
+    /** CSV with passwords, in Apple Passwords' format, of just the waiting logins asked for. */
+    async exportApple(targets: unknown) {
+      const parsed = parseAppleTargets(targets);
+      if (!parsed || !parsed.length) throw httpError(409, "The waiting list changed. Try again.");
+      const requested = new Map<string, string | undefined>();
+      for (const target of parsed) {
+        if (requested.has(target.id)) throw httpError(409, "The waiting list changed. Try again.");
+        requested.set(target.id, target.updatedAt);
+      }
+      const all = await load();
+      const picked = all.filter((x) => {
+        if (!requested.has(x.id) || !apple.ids.includes(x.id) || appleProblem(x)) return false;
+        const expectedUpdatedAt = requested.get(x.id);
+        return expectedUpdatedAt === undefined || (x.updatedAt ?? "") === expectedUpdatedAt;
+      });
+      if (picked.length !== requested.size) throw httpError(409, "The waiting list changed. Try again.");
+      return toCsv([["Title", "URL", "Username", "Password", "Notes", "OTPAuth"], ...picked.map((x) => [x.title, x.website, x.username, x.password, "", ""])]);
+    },
     /** CSV with passwords: logins in Chrome's format, or contact info in the Bot format. */
     async exportCsv(type = "login") {
       const all = await load();
@@ -571,7 +710,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     },
     /** Drop cached vault items, sources & key so a synced vault.enc / .vault-key takes effect without restart. */
     reload() {
-      const run = queue.then(async () => { items = null; sources = {}; sourceRevision++; key = null; });
+      const run = queue.then(async () => { items = null; sources = {}; apple = readApple(null); sourceRevision++; key = null; });
       queue = run.catch(() => {});
       return run;
     },

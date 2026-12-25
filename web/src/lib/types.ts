@@ -112,7 +112,7 @@ export type Settings = {
   /** Settings → Avatar drawing model. Null picks a fast model automatically (see lib/avatarDrawing). */
   avatarDrawingModel?: ModelSelection | null;
   /** Settings → Labs: experimental features, saved on the server because they change what Bots get. */
-  beta: { projects: boolean; settleBotThreads?: boolean; profiles?: boolean; executor?: boolean };
+  beta: { projects: boolean; settleBotThreads?: boolean; profiles?: boolean; executor?: boolean; myBrowser?: boolean };
   codingWork?: CodingWork | null;
   /** Settings → Computer → Remote desktop: shown in the Computer view instead of T3's browser. */
   desktop?: { url: string; howTo: string } | null;
@@ -122,6 +122,7 @@ export type Settings = {
   githubFeedback?: GithubFeedbackMode;
   /** Settings → Appearance: show grouped tool/command activity rows in Bot chats (default false). */
   showToolActivity?: boolean;
+  showChatLimits?: boolean;
   /** Settings → Appearance: `apple-mobile-web-app-status-bar-style` for the iPhone Home Screen app. */
   iosStatusBarStyle?: IosStatusBarStyle;
 };
@@ -166,10 +167,17 @@ export type ThreadShell = {
   interactionMode?: string;
   /** `userOnly` (newer T3 Code): a secret or link card only the user can answer. */
   pendingRuntimeRequest: { id: string; kind: string; blocking: boolean; userOnly?: boolean } | null;
+  /** Optional multi-request fields on newer T3 shells. */
+  pendingRuntimeRequests?: Array<{ id: string; kind?: string; blocking?: boolean; userOnly?: boolean }>;
+  pendingQuestionRequestIds?: string[];
+  pendingRequestCount?: number;
   /** T3 Code's move of this thread to a linked machine (pending, departing, departed or failed). */
   handoff?: unknown;
   latestVisibleMessage: { id: string; role: string; text: string; updatedAt: string } | null;
   latestUserMessageAt: string | null;
+  /** The last message a person wrote, not a routine or another agent; explicit null when nobody has. */
+  latestUserAuthoredMessageAt?: string | null;
+  createdBy?: "user" | "agent" | "system";
   lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean; workflowStep?: boolean };
   delegatedFrom?: { environmentId: string; threadId: string };
   /** Set when the thread works in its own git worktree instead of the project's folder. */

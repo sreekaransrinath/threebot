@@ -56,6 +56,8 @@ export type GatewaySettings = {
   updateChannel: ReleaseChannel;
   budgets: BotBudgetConfig | null;
   showToolActivity: boolean;
+  /** Settings → Usage: limits above main chats and on mobile Home. */
+  showChatLimits: boolean;
   /** Settings → Appearance: `apple-mobile-web-app-status-bar-style` served to iPhone Home Screen apps. */
   iosStatusBarStyle: IosStatusBarStyle;
   /** Opt-in external memory retain; `provider: "none"` is off, which is the default. */
@@ -159,6 +161,7 @@ export function createSettingsStore({
     updateChannel: defaultUpdateChannel,
     budgets: null,
     showToolActivity: false,
+    showChatLimits: false,
     iosStatusBarStyle: DEFAULT_IOS_STATUS_BAR_STYLE,
     externalMemory: { ...EXTERNAL_MEMORY_DEFAULTS },
   };
@@ -191,6 +194,7 @@ export function createSettingsStore({
       iosStatusBarStyle: normalizeIosStatusBarStyle(raw.iosStatusBarStyle),
       themePreferences: normalizeThemePreferences(raw.themePreferences),
       updateChannel: channel,
+      showChatLimits: raw.showChatLimits === true,
       budgets: raw.budgets && typeof raw.budgets === "object" && !Array.isArray(raw.budgets)
         ? (raw.budgets as BotBudgetConfig)
         : null,
@@ -285,7 +289,6 @@ export function createSettingsRoutes({
   settingsStore,
   auth,
   botsRoot,
-  sandboxMode,
   remoteOnly,
   hasLocalToken,
   executorPublicUrl,
@@ -315,7 +318,6 @@ export function createSettingsRoutes({
   settingsStore: SettingsStore;
   auth: GatewayAuth;
   botsRoot: string;
-  sandboxMode: string;
   remoteOnly: boolean;
   hasLocalToken: () => boolean;
   executorPublicUrl: () => Promise<string | null>;
@@ -364,7 +366,8 @@ export function createSettingsRoutes({
       accessLogout: Boolean(process.env.CF_ACCESS_TEAM_DOMAIN) && !onTailnet(req, auth.exposure),
       executorUrl: await executorPublicUrl(),
       executorConfigured,
-      sandbox: sandboxMode,
+      // Bots are never sandboxed by Threebot, whatever THREEBOT_SANDBOX_MODE says (sandbox.mts).
+      sandbox: "none",
       needsT3Setup: !remoteOnly && !hasLocalToken(),
     });
   });
@@ -471,6 +474,7 @@ export function createSettingsRoutes({
       if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
       if ("starReminderDismissed" in patch && typeof patch.starReminderDismissed !== "boolean") return send(res, 400, { error: "starReminderDismissed must be true or false" });
       if ("showToolActivity" in patch && typeof patch.showToolActivity !== "boolean") return send(res, 400, { error: "showToolActivity must be true or false" });
+      if ("showChatLimits" in patch && typeof patch.showChatLimits !== "boolean") return send(res, 400, { error: "showChatLimits must be true or false" });
       if ("iosStatusBarStyle" in patch && !isIosStatusBarStyle(patch.iosStatusBarStyle)) return send(res, 400, { error: "iosStatusBarStyle must be default, black, or black-translucent" });
       if ("githubFeedback" in patch && !isGithubFeedbackMode(patch.githubFeedback)) return send(res, 400, { error: "githubFeedback must be ask, background, or off" });
       await writeJson(settingsStore.settingsPath, next);
@@ -482,7 +486,7 @@ export function createSettingsRoutes({
       if (next.beta.settleBotThreads && !current.beta.settleBotThreads) onSettleBotsEnabled();
       if (next.beta.profiles !== current.beta.profiles) await onProfilesToggled();
       if (next.githubFeedback !== current.githubFeedback) onGithubFeedbackChanged?.(next.githubFeedback);
-      if ("rules" in patch || "userName" in patch || "timezone" in patch || "codingWork" in patch || "desktop" in patch || next.beta.projects !== current.beta.projects || next.beta.executor !== current.beta.executor || next.githubFeedback !== current.githubFeedback) {
+      if ("rules" in patch || "userName" in patch || "timezone" in patch || "codingWork" in patch || "desktop" in patch || next.beta.projects !== current.beta.projects || next.beta.executor !== current.beta.executor || next.beta.myBrowser !== current.beta.myBrowser || next.githubFeedback !== current.githubFeedback) {
         await onAgentsMdChanged();
       }
       return send(res, 200, next);

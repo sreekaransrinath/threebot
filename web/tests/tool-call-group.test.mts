@@ -16,7 +16,7 @@ globalThis.MessageChannel = class extends MessageChannel {
   }
 };
 const window = domWindow(new Window({ url: "https://tool-call-group.test" }));
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "requestAnimationFrame", "cancelAnimationFrame"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "requestAnimationFrame", "cancelAnimationFrame"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 }
 Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
@@ -60,7 +60,8 @@ after(async () => {
 
 const STAMP = "2026-12-08T10:00:00.000Z";
 const bot = { slug: "dev", name: "Dev", workspaceRoot: "/repo" };
-const ctx = { bot, botsByThread: new Map(), tasks: [], requests: {} };
+// The chat passes the parser from the lazily loaded tool activity chunk; without it, tool rows stay out.
+const ctx = { bot, botsByThread: new Map(), tasks: [], requests: {}, toolCallSummary: toolCalls.toToolCallSummary };
 
 function makeItem(type: string, extra: Record<string, unknown> = {}) {
   return {
@@ -102,6 +103,18 @@ const click = async (el: Element | null) => {
   });
 };
 
+test("Vault generation only displays a successful site's name in the transcript", () => {
+  const call = { toolName: "vault_generate_login", input: { username: "private-user", hints: "private-hints" } };
+  const entries = buildEntries([
+    makeItem("dynamic_tool", { ...call, ordinal: 1, output: JSON.stringify({ saved: true, loginId: "private-id", site: "example.test" }) }),
+    makeItem("dynamic_tool", { ...call, ordinal: 2, status: "failed", output: "private-error" }),
+  ], ctx).filter(entry => entry.kind !== "date");
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].kind, "event");
+  assert.equal(entries[0].strong, "example.test");
+  assert.doesNotMatch(JSON.stringify(entries), /private-/);
+});
+
 test("buildEntries groups consecutive completed tool calls into compact summary rows and preserves boundaries", () => {
   const reads = Array.from({ length: 6 }, (_, i) =>
     makeItem("dynamic_tool", {
@@ -138,6 +151,19 @@ test("buildEntries groups consecutive completed tool calls into compact summary 
   assert.equal(groups[2].calls[0].additions, 1);
   assert.equal(groups[2].calls[0].deletions, 1);
   assert.equal(groups.flatMap((g: { calls: any[] }) => g.calls).some((c: { id: string }) => c.id === "vault-1" || c.id === "running-1"), false);
+});
+
+test("buildEntries leaves tool calls out until the tool activity parser is passed, keeping every other row", () => {
+  const items = [
+    makeItem("assistant_message", { id: "msg-1", ordinal: 1, text: "Reading." }),
+    makeItem("dynamic_tool", { id: "read-1", ordinal: 2, toolName: "read_file", input: { path: "/repo/src/a.ts" } }),
+    makeItem("assistant_message", { id: "msg-2", ordinal: 3, text: "Done." }),
+  ];
+  const { toolCallSummary: _parser, ...hidden } = ctx;
+  const without = buildEntries(items, hidden).filter((e: { kind: string }) => e.kind !== "date");
+  const withParser = buildEntries(items, ctx).filter((e: { kind: string }) => e.kind !== "date");
+  assert.deepEqual(without.map((e: { kind: string }) => e.kind), ["bot", "bot"]);
+  assert.deepEqual(withParser.map((e: { kind: string }) => e.kind), ["bot", "tool-group", "bot"]);
 });
 
 test("collapsed group expands via accessible button to reveal all items and diff previews with syntax-colored additions/deletions", async () => {
@@ -581,7 +607,7 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
   );
   assert.deepEqual(fileUrlImage?.images, [{ kind: "workspace", path: "shots/hero.png", alt: "hero.png" }]);
 
-  // Traversal outside workspace is rejected.
+  // Outside the workspace a file is named by its own normalized path, never as a workspace file.
   const escapeImg = toolCalls.toToolCallSummary(
     makeItem("dynamic_tool", {
       id: "escape-img",
@@ -591,7 +617,55 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
     }),
     "/repo",
   );
-  assert.equal(escapeImg?.images, undefined);
+  assert.deepEqual(escapeImg?.images, [{ kind: "host", path: "/etc/passwd.png", alt: "passwd.png" }]);
+
+  // A Windows workspace takes either separator, any drive-letter case and `file:///C:/` URLs, with the same containment.
+  const windowsImages = (path: string, root = "C:\\Users\\me\\bot") => toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: `win-${path}`, ordinal: 5, toolName: "take_screenshot", output: { screenshotPath: path } }),
+    root,
+  )?.images;
+  for (const [path, root] of [
+    ["C:\\Users\\me\\bot\\shots\\chart.png", "C:\\Users\\me\\bot"], ["c:/users/ME/bot/shots/chart.png", "C:\\Users\\me\\bot"],
+    ["C:\\Users\\me\\bot\\shots\\chart.png", "C:/Users/me/bot/"], ["shots\\chart.png", "C:\\Users\\me\\bot"], ["shots/chart.png", "C:\\Users\\me\\bot"],
+    ["file:///C:/Users/me/bot/shots/chart.png#preview", "C:\\Users\\me\\bot"],
+  ]) assert.deepEqual(windowsImages(path, root), [{ kind: "workspace", path: "shots/chart.png", alt: "chart.png" }], `${root} ${path}`);
+  assert.deepEqual(windowsImages("C:\\Users\\me\\bot\\shots\\my#chart%20.png"), [{ kind: "workspace", path: "shots/my#chart%20.png", alt: "my#chart%20.png" }]);
+  for (const [path, expected] of [
+    ["C:\\Users\\me\\bot\\..\\secret.png", "C:\\Users\\me\\secret.png"], ["C:/Users/me/bot2/chart.png", "C:\\Users\\me\\bot2\\chart.png"], ["file:///D:/my%20shots/chart.png", "D:\\my shots\\chart.png"],
+  ]) assert.deepEqual(windowsImages(path), [{ kind: "host", path: expected, alt: expected.split("\\").at(-1) }], path);
+  for (const path of [
+    "..\\secret.png", "C:\\Users\\me\\bot\\notes.txt", "C:\\Users\\me\\clip.mp4", "~other\\..\\..\\chart.png",
+    "\\\\server\\share\\chart.png", "//server/share/chart.png", "file://server/share/chart.png", "C:chart.png", "\\Users\\me\\bot\\chart.png",
+    "C:\\Users\\me\\bot\\chart.png:stream", "C:\\Users\\me\\bot\\bad\u0000.png", "https://tracker.example/chart.png",
+  ]) assert.equal(windowsImages(path), undefined, JSON.stringify(path));
+  assert.equal(windowsImages("C:\\chart.png", "C:\\")?.[0].kind, "host", "a drive root is no workspace");
+  assert.equal(windowsImages("/repo/shots\\chart.png", "/repo"), undefined, "a POSIX workspace keeps refusing backslashes");
+
+  // T3 names the file a tool viewed and serves no output image for it (issue #586).
+  const read = (path: string, extra: Record<string, unknown> = {}) => toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: `read-${path}`, ordinal: 6, toolName: "Read", input: { path }, viewedImagePath: path, output: { content: [{ type: "image", mimeType: "image/png" }] }, ...extra }),
+    "/repo",
+  )?.images;
+  assert.deepEqual(read("/other/shots/a#1.png"), [{ kind: "host", path: "/other/shots/a#1.png", alt: "a#1.png" }]);
+  assert.deepEqual(read("~/shots/a.png"), [{ kind: "host", path: "~/shots/a.png", alt: "a.png" }]);
+  // Every picture name T3 previews counts, or the item would wait for an output image T3 never serves.
+  for (const extension of ["jfif", "heif", "HEIF", "apng"]) {
+    assert.deepEqual(read(`/other/a.${extension}`), [{ kind: "host", path: `/other/a.${extension}`, alt: `a.${extension}` }]);
+    assert.deepEqual(read(`/repo/a.${extension}`), [{ kind: "workspace", path: `a.${extension}`, alt: `a.${extension}` }]);
+  }
+  assert.deepEqual(read("/repo/shots/a.png"), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  // A path this app refuses to sign (Pi records it as the model wrote it) leaves no placeholder waiting for one either.
+  for (const path of ["~root/../../a.png", "~/../a.png", "../a.png", "../other/a.png", "shots/../../other/a.png", "//server/a.png"]) assert.equal(read(path), undefined, path);
+  assert.deepEqual(read("./shots/a.png"), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  assert.deepEqual(read("shots/a.png"), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  // Pi keeps the `@` it dropped from the viewed path in the input, which would name a file in the workspace.
+  for (const input of [{ path: "@../other/a.png" }, { file_path: "@../other/a.png" }, { imagePath: "@../other/a.png" }]) assert.equal(read("../other/a.png", { input }), undefined, JSON.stringify(input));
+  assert.deepEqual(read("shots/a.png", { input: { path: "@shots/a.png" } }), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  // The picture's own bytes still draw when its path is refused.
+  assert.deepEqual(read("../other/a.png", { input: { path: "@../other/a.png" }, output: { content: [{ type: "image", mimeType: "image/png", data: pngDataUrl.split(",")[1] }] } })?.map((image) => image.kind), ["url"]);
+  assert.equal(read("/etc/passwd", { viewedImagePath: undefined, output: "root" }), undefined);
+  // An item with a picture of its own draws that one, not the outside file its path names as well.
+  assert.deepEqual(read("/tmp/shot.png", { viewedImagePath: undefined })?.map((image) => image.kind), ["tool-output"]);
 
   // Component-level defense-in-depth: even hand-crafted external HTTPS or unsafe URLs never render as <img>.
   const openedFiles: string[] = [];
@@ -612,6 +686,8 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
           { kind: "url" as const, src: "javascript:alert(1)", alt: "XSS" },
           { kind: "url" as const, src: "vbscript:msgbox(1)", alt: "VB" },
           { kind: "workspace" as const, path: "shots/hero.png", alt: "hero.png" },
+          { kind: "host" as const, path: "/etc/passwd", alt: "Not an image" },
+          { kind: "host" as const, path: "~root/a.png", alt: "Another user" },
           { kind: "tool-output" as const, itemId: "img-call", index: 0, alt: "Tool output" },
         ],
       },
@@ -749,6 +825,48 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
     globalThis.fetch = originalFetch;
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
+  }
+});
+
+test("a viewed image draws once, however the tool's input spells its path", () => {
+  // T3's ACP adapter records the resolved path next to the one the model wrote: one file, one thumbnail.
+  const viewedOnce = (viewedImagePath: string, input: Record<string, unknown>, root = "/repo") => toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: `viewed-${viewedImagePath}`, ordinal: 7, toolName: "Read", input, viewedImagePath }), root,
+  )?.images;
+  for (const input of [{ path: "~/a.png" }, { file_path: "~/a.png" }, { filePath: "/home/u/../u/a.png" }, { imagePath: "~/a.png" }, { AbsolutePath: "~/a.png" }]) {
+    assert.deepEqual(viewedOnce("/home/u/a.png", input), [{ kind: "host", path: "/home/u/a.png", alt: "a.png" }], JSON.stringify(input));
+  }
+  assert.deepEqual(viewedOnce("/repo/shots/a.png", { path: "~/repo/shots/a.png" }), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  assert.deepEqual(viewedOnce("C:\\foo\\A.png", { path: "c:\\foo\\a.png" }, "C:\\bot"), [{ kind: "host", path: "C:\\foo\\A.png", alt: "A.png" }]);
+});
+
+test("the files a tool names draw once each, matching Windows names in any case", () => {
+  // Without a viewed path every file named draws, once each; Windows names match in any case, POSIX ones don't.
+  const named = (outputPath: string, inputPath: string, root: string) => toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: `named-${outputPath}-${inputPath}`, ordinal: 8, toolName: "take_screenshot", output: { path: outputPath }, input: { path: inputPath } }), root,
+  )?.images?.map((image) => image.kind === "workspace" || image.kind === "host" ? `${image.kind}:${image.path}` : image.kind);
+  assert.deepEqual(named("C:\\foo\\A.png", "c:/foo/a.png", "C:\\bot"), ["host:C:\\foo\\A.png"]);
+  assert.deepEqual(named("C:\\bot\\shots\\A.png", "SHOTS/a.png", "c:\\bot"), ["workspace:shots/A.png"]);
+  assert.deepEqual(named("/tmp/A.png", "/tmp/a.png", "/repo"), ["host:/tmp/A.png", "host:/tmp/a.png"]);
+  assert.deepEqual(named("shots/A.png", "shots/a.png", "/repo"), ["workspace:shots/A.png", "workspace:shots/a.png"]);
+  assert.deepEqual(named("/tmp/after.png", "~/before.png", "/repo"), ["host:/tmp/after.png", "host:~/before.png"]);
+});
+
+test("an animated PNG served as image/apng draws as a thumbnail", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "content-type": "image/apng" } })) as typeof fetch;
+  try {
+    await renderGroup({
+      kind: "tool-group" as const, id: "tg-apng", runId: "run-1",
+      calls: [{ id: "apng-call", category: "read" as const, name: "Read", label: "Read spinner.apng", status: "completed" as const, images: [{ kind: "workspace" as const, path: "spinner.apng", alt: "spinner.apng" }] }],
+    }, { threadId: "thread-1", resolveImage: async () => "/t3/assets/spinner.apng" });
+    await click(host.querySelector(".tool-group-trigger"));
+    if (!host.querySelector(".tool-images")) await click(host.querySelector(".tool-row-trigger"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+    assert.match(host.querySelector(".tool-image-thumb-img")?.getAttribute("src") ?? "", /^blob:/);
+    assert.equal(host.querySelectorAll(".tool-image-chip").length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 
@@ -1039,4 +1157,116 @@ test("dynamic command tools preserve item.command and unclipped distinct input.s
   assert.equal(fromInputScript?.script, undefined);
   assert.equal(fromInputScript?.label, "Ran set -euo pipefail …");
   assert.deepEqual(fromInputScript?.input, [{ name: "cwd", value: "/repo" }]);
+});
+
+const parsed = (diff: string) => toolCalls.parseDiffLines(diff).map((line: { kind: string; text: string }) => `${line.kind}:${line.text}`);
+
+test("edits to lines that look like diff file headers keep both sides and count them", () => {
+  const cases = [
+    { name: "SQL comment", before: "-- old comment", after: "-- new comment", lines: ["--- old comment", "+-- new comment"] },
+    { name: "SQL comment to increment", before: "-- old", after: "++ new", lines: ["--- old", "+++ new"] },
+    { name: "comment that reads like a path", before: "-- a/schema.sql", after: "++ b/schema.sql", lines: ["--- a/schema.sql", "+++ b/schema.sql"] },
+  ];
+  for (const { name, before, after, lines } of cases) {
+    const calls = [
+      toolCalls.toToolCallSummary(makeItem("dynamic_tool", { toolName: "Edit", input: { file_path: "/repo/q.sql", old_string: before, new_string: after } }), "/repo"),
+      toolCalls.toToolCallSummary(makeItem("file_change", { fileName: "/repo/q.sql", oldStr: before, newStr: after }), "/repo"),
+      toolCalls.toToolCallSummary(makeItem("file_change", { fileName: "/repo/q.sql", diffStr: `--- a/q.sql\r\n+++ b/q.sql\r\n@@ -1 +1 @@\r\n${lines.join("\r\n")}\r\n` }), "/repo"),
+    ];
+    for (const call of calls) {
+      assert.deepEqual(parsed(call.diff).slice(1), [`del:${lines[0]}`, `add:${lines[1]}`], name);
+      assert.deepEqual([call.additions, call.deletions], [1, 1], name);
+    }
+  }
+});
+
+test("multi-file diffs drop file headers but keep lines inside hunks that look like them", () => {
+  const first = ["--- a/one.sql", "+++ b/one.sql", "@@ -1,3 +1,3 @@", " select 1;", "--- old", "+++ new", " select 2;"];
+  const second = ["--- a/two.sql", "+++ b/two.sql", "@@ -4 +4 @@ -- section", "--- before", "+-- after"];
+  const expected = [
+    "hunk:@@ -1,3 +1,3 @@", "ctx: select 1;", "del:--- old", "add:+++ new", "ctx: select 2;",
+    "hunk:@@ -4 +4 @@ -- section", "del:--- before", "add:+-- after",
+  ];
+  const git = [
+    "diff --git a/one.sql b/one.sql", "index 1111111..2222222 100644", ...first,
+    "diff --git a/old.sql b/two.sql", "old mode 100644", "new mode 100755", "similarity index 90%", "rename from old.sql", "rename to two.sql", "index 3333333..4444444", ...second,
+  ];
+  const expectedGit = [
+    "hunk:@@ -1,3 +1,3 @@", "ctx: select 1;", "del:--- old", "add:+++ new", "ctx: select 2;",
+    "ctx:old mode 100644", "ctx:new mode 100755", "ctx:similarity index 90%", "ctx:rename from old.sql", "ctx:rename to two.sql",
+    "hunk:@@ -4 +4 @@ -- section", "del:--- before", "add:+-- after",
+  ];
+  for (const [name, diff, want] of [["bare", [...first, ...second], expected], ["git", git, expectedGit]] as const) {
+    assert.deepEqual(parsed(diff.join("\n")), want, name);
+    assert.deepEqual(parsed(`${diff.join("\r\n")}\r\n`), want, `${name} with CRLF`);
+    assert.deepEqual(toolCalls.countDiffChanges(diff.join("\n")), { additions: 2, deletions: 2 }, name);
+  }
+  // Rename-only and mode-only diffs keep their metadata lines so the preview is not blank.
+  assert.deepEqual(parsed("diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts"), [
+    "ctx:similarity index 100%", "ctx:rename from old.ts", "ctx:rename to new.ts",
+  ]);
+  assert.deepEqual(parsed("diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755"), [
+    "ctx:old mode 100644", "ctx:new mode 100755",
+  ]);
+  // Paths without a/ and b/ (git's noprefix, plain diff -u) are recognized by the hunk that follows.
+  assert.deepEqual(parsed([...first, ...second].join("\n").replace(/ [ab]\//g, " ")), expected);
+});
+
+test("hunk line counts decide where file headers can start", () => {
+  // Added and deleted files, with the missing-newline marker between two files.
+  assert.deepEqual(parsed([
+    "--- /dev/null", "+++ b/new.md", "@@ -0,0 +1,2 @@", "+++ title", "+body", "\\ No newline at end of file",
+    "--- a/gone.md", "+++ /dev/null", "@@ -1,2 +0,0 @@", "--- title", "-body",
+  ].join("\n")), [
+    "hunk:@@ -0,0 +1,2 @@", "add:+++ title", "add:+body", "ctx:\\ No newline at end of file",
+    "hunk:@@ -1,2 +0,0 @@", "del:--- title", "del:-body",
+  ]);
+  // The marker takes no line from either side, and a blank context line may have lost its space.
+  assert.deepEqual(parsed([
+    "@@ -1,2 +1,2 @@", "", "--- old", "\\ No newline at end of file", "+++ new", "\\ No newline at end of file",
+    "--- a/b.sql", "+++ b/b.sql", "@@ -1 +1 @@", "-x", "+y",
+  ].join("\n")), [
+    "hunk:@@ -1,2 +1,2 @@", "ctx:", "del:--- old", "ctx:\\ No newline at end of file", "add:+++ new", "ctx:\\ No newline at end of file",
+    "hunk:@@ -1 +1 @@", "del:-x", "add:+y",
+  ]);
+  // A cut-off hunk does not swallow the next file's headers.
+  assert.deepEqual(parsed("@@ -1,9 +1,9 @@\n-x\ndiff --git a/b b/b\nindex 1..2\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n--- p\n+++ q"), [
+    "hunk:@@ -1,9 +1,9 @@", "del:-x", "hunk:@@ -1 +1 @@", "del:--- p", "add:+++ q",
+  ]);
+});
+
+test("diffs without numbered hunks keep header-shaped lines and drop real file headers", () => {
+  assert.deepEqual(parsed("--- old\n+++ new"), ["del:--- old", "add:+++ new"]);
+  assert.deepEqual(parsed("--- only a deletion"), ["del:--- only a deletion"]);
+  assert.deepEqual(parsed("+++ only an addition"), ["add:+++ only an addition"]);
+  assert.deepEqual(parsed("--- a/q.sql\n+++ b/q.sql\n--- old\n+++ new"), ["del:--- old", "add:+++ new"]);
+  assert.deepEqual(parsed("diff --git a/q.sql b/q.sql\n--- q.sql\n+++ q.sql\n--- old\n+++ new"), ["del:--- old", "add:+++ new"]);
+  assert.deepEqual(parsed("--- q.sql\n+++ q.sql\n@@\n-x\n+y"), ["hunk:@@", "del:-x", "add:+y"]);
+  // apply_patch separates hunks with a bare @@ and never uses ---/+++ file headers inside an Update File block.
+  assert.deepEqual(parsed("@@\n--- old\n+++ new\n@@ select\n-x\n+y"), ["hunk:@@", "del:--- old", "add:+++ new", "hunk:@@ select", "del:-x", "add:+y"]);
+  assert.deepEqual(parsed("*** Begin Patch\n*** Update File: q.sql\n@@\n--- a/q.sql\n+++ b/q.sql\n*** End Patch"), [
+    "ctx:*** Begin Patch", "ctx:*** Update File: q.sql", "hunk:@@", "del:--- a/q.sql", "add:+++ b/q.sql", "ctx:*** End Patch",
+  ]);
+  assert.deepEqual(toolCalls.countDiffChanges("*** Begin Patch\n*** Update File: q.sql\n@@\n--- a/q.sql\n+++ b/q.sql\n*** End Patch"), { additions: 1, deletions: 1 });
+});
+
+test("change badges and the expanded diff show edited lines that look like file headers", async () => {
+  const entries = buildEntries(
+    [
+      makeItem("dynamic_tool", { id: "sql-edit", ordinal: 1, toolName: "Edit", input: { file_path: "/repo/q.sql", old_string: "-- old comment", new_string: "-- new comment" } }),
+      makeItem("file_change", { id: "sql-diff", ordinal: 2, fileName: "/repo/r.sql", diffStr: "--- a/r.sql\n+++ b/r.sql\n@@ -1 +1 @@\n--- old\n+++ new" }),
+    ],
+    ctx,
+  );
+  await renderGroup(entries.find((entry: { kind: string }) => entry.kind === "tool-group"));
+  const trigger = host.querySelector(".tool-group-trigger");
+  assert.equal(trigger?.querySelector(".tool-group-diff-stats")?.getAttribute("aria-label"), "2 additions, 2 deletions");
+  await click(trigger);
+  for (const [id, removed, added] of [["sql-edit", "--- old comment", "+-- new comment"], ["sql-diff", "--- old", "+++ new"]]) {
+    const row = host.querySelector(`[data-tool-id="${id}"]`)!;
+    assert.equal(row.querySelector(".tool-stat-add")?.textContent, "+1");
+    assert.equal(row.querySelector(".tool-stat-del")?.textContent, "-1");
+    assert.deepEqual([...row.querySelectorAll('[data-diff-kind="del"]')].map((el) => el.textContent), [removed]);
+    assert.deepEqual([...row.querySelectorAll('[data-diff-kind="add"]')].map((el) => el.textContent), [added]);
+  }
 });

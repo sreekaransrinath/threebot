@@ -9,7 +9,7 @@ import { parseCsv } from "../lib/vaultCsv";
 import { useVisualViewport } from "../lib/useVisualViewport";
 import { useApp } from "../store";
 import { IconButton, Modal } from "./ui";
-import { ResourceComposer, WorkspaceFileContext, type ResourceViewerProps } from "./WorkspaceResource";
+import { ResourceComposer, WorkspaceFileContext, useCanSign, type ResourceViewerProps } from "./WorkspaceResource";
 import { useHtmlRenderLinks } from "./HtmlRenderLinkPrompt";
 import PdfDocument from "./PdfDocument";
 import OfficeDocument from "./OfficeDocument";
@@ -31,6 +31,10 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
   const sidebarWidth = useApp(s => s.sidebarCompact ? 72 : s.sidebarWidth);
   const workspaceContext = useContext(WorkspaceFileContext);
   const ownerThreadId = scopeThreadId ?? workspaceContext?.threadId ?? null;
+  const canSign = useCanSign(resource?._tag === "attachment" ? ownerThreadId : resource?.threadId);
+  /** Read after each await of a load: the machine may have stopped signing since it began. */
+  const canSignRef = useRef(canSign);
+  canSignRef.current = canSign;
   const viewport = useVisualViewport();
   const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"));
   useEffect(() => { const observer = new window.MutationObserver(() => setDark(document.documentElement.classList.contains("dark"))); observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] }); return () => observer.disconnect(); }, []);
@@ -41,6 +45,9 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
   const reportRows = useCallback((count: number, truncated: boolean) => setRowCount({ count, truncated }), []);
   const resolvedFileKind = fileKind ?? workspaceFileKind(resource?._tag === "workspace-file" ? resource.path : title);
   const resourceKey = JSON.stringify(resource);
+  const loadKey = JSON.stringify([resourceKey, resolvedFileKind, attempt, ownerThreadId, Boolean(loadSnapshot)]);
+  /** The load on screen, if it succeeded: the machine starting or ceasing to sign leaves an open file as it is. */
+  const loaded = useRef<string | null>(null);
   // An HTML page's frame is sandboxed without popups, so its links ask this sheet to open them in a new tab.
   // (The page scrolls itself to `#anchors`: its frame fills the sheet, unlike a card sized to its content.)
   const pageFrame = useRef<HTMLIFrameElement>(null);
@@ -60,8 +67,11 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
     return () => window.removeEventListener("message", onMessage);
   }, [resolvedFileKind, openLink]);
   useEffect(() => {
+    if (loaded.current === loadKey) return;
+    loaded.current = null;
     if (!resource) { setState({ kind: "error" }); return; }
     let live = true;
+    const show = (ready: ResourceState & { kind: "ready" }) => { if (live) { loaded.current = loadKey; setState(ready); } };
     const controller = new AbortController();
     let stage = "sign";
     setState({ kind: "loading" });
@@ -73,22 +83,27 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
       if (loadSnapshot) {
         stage = "snapshot";
         const result = await loadSnapshot();
+        if (!live) return;
         if (result.kind === "ready") url = result.snapshot.url;
         else if (result.kind === "missing" || result.kind === "unavailable") {
-          if (live) setState({ kind: "unavailable" });
+          setState({ kind: "unavailable" });
           return;
         }
       }
       if (!url) {
+        // Only pictures are kept on this device, and the picture viewer draws those: with no snapshot, wait for the machine.
+        if (!canSignRef.current) { setState({ kind: "error" }); return; }
         stage = "sign";
         if (resource._tag !== "attachment") workspaceClient(resource.threadId);
         url = await workspaceAssetUrl(resource, ownerThreadId);
+        if (!live) return;
+        if (!canSignRef.current) { setState({ kind: "error" }); return; }
         if (!url.startsWith("/t3/")) throw new Error("Invalid asset response");
       }
       // Media elements report HTTP/decode failures themselves and support
       // streaming/range requests. Do not prefetch or buffer the complete file.
       if (["image", "video", "audio"].includes(resolvedFileKind)) {
-        if (live) setState({ kind: "ready", url, content: null });
+        show({ kind: "ready", url, content: null });
         return;
       }
       // An iframe load event also fires for HTTP error pages; verify documents.
@@ -97,12 +112,12 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
       if (!response.ok) throw new Error(`Asset HTTP ${response.status}`);
       if (["pdf", "sheet", "doc"].includes(resolvedFileKind)) {
         const bytes = await response.arrayBuffer();
-        if (live) setState({ kind: "ready", url, content: null, bytes });
+        show({ kind: "ready", url, content: null, bytes });
         return;
       }
       const content = (resolvedFileKind === "text" || resolvedFileKind === "html") ? await response.text() : null;
       if (content === null) await response.body?.cancel();
-      if (live) setState({ kind: "ready", url, content });
+      show({ kind: "ready", url, content });
     })().catch((error: unknown) => {
       if (!live) return;
       reportResourceFailure(stage, resource, resolvedFileKind, error);
@@ -111,8 +126,8 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
     return () => { live = false; controller.abort(); };
   // Resource identity is stable even when callers construct a fresh object on render.
   // A different message remounts the sheet (its key carries the item id), so only presence matters here.
-  }, [resourceKey, resolvedFileKind, attempt, ownerThreadId, Boolean(loadSnapshot)]);
-  const failed = (error: unknown) => { reportResourceFailure("render", resource, resolvedFileKind, error); setState((current) => ({ kind: "error", url: current.kind === "ready" ? current.url : undefined })); };
+  }, [loadKey, canSign]);
+  const failed = (error: unknown) => { loaded.current = null; reportResourceFailure("render", resource, resolvedFileKind, error); setState((current) => ({ kind: "error", url: current.kind === "ready" ? current.url : undefined })); };
   const original = state.kind === "ready" ? state.url : state.kind === "error" ? state.url : undefined;
   const rowsLabel = rowCount && (rowCount.truncated ? "1,000+ rows" : `${rowCount.count.toLocaleString("en-US")} ${rowCount.count === 1 ? "row" : "rows"}`);
   const headerActions = <div className="workspace-file-actions">
@@ -132,7 +147,7 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
       <div className="scroll-thin min-h-0 flex-1 overflow-auto">
       {state.kind === "loading" && <p role="status" className="p-6 text-center text-[14px] text-muted">Loading file…</p>}
       {state.kind === "unavailable" && <div role="alert" className="p-6 text-center text-[14px] text-muted"><p>This file's saved snapshot is no longer available.</p></div>}
-      {state.kind === "error" && <div role="alert" className="p-6 text-center text-[14px] text-muted"><p>{navigator.onLine === false ? "You're offline. Reload to open this file once you're back online." : "Couldn't open this file. It may be unavailable or access may have expired."}</p><button className="mt-3 rounded-full bg-active px-4 py-2 text-fg" onClick={() => setAttempt((value) => value + 1)}>Retry</button></div>}
+      {state.kind === "error" && <div role="alert" className="p-6 text-center text-[14px] text-muted"><p>{navigator.onLine === false ? "You're offline. Reload to open this file once you're back online." : "Couldn't open this file. It may be unavailable or access may have expired."}</p>{(canSign || loadSnapshot) && <button className="mt-3 rounded-full bg-active px-4 py-2 text-fg" onClick={() => setAttempt((value) => value + 1)}>Retry</button>}</div>}
       {state.kind === "ready" && <>
         {resolvedFileKind === "audio" && <audio src={state.url} preload="metadata" controls aria-label={title} className="mx-auto my-6 max-w-full" onError={(event) => failed(new Error(`Media error ${event.currentTarget.error?.code ?? "unknown"}`))} />}
         {resolvedFileKind === "video" && <video src={state.url} preload="metadata" controls className="mx-auto max-h-full max-w-full" onError={(event) => failed(new Error(`Media error ${event.currentTarget.error?.code ?? "unknown"}`))} />}

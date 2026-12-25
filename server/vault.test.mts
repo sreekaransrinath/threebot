@@ -6,7 +6,7 @@ import path from "node:path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { createVault, matchesSite, siteDomain, redact, loadOrCreateKey, encrypt } from "./vault.mts";
-import { createBotTools, handleMcpHttp, MCP_MAX_BATCH, TOOLS, type BotToolsDeps, type BrowserTab, type ToolResult } from "./vault-mcp.mts";
+import { createBotTools, GENERATE_LOGIN_LIMIT, GENERATE_LOGIN_WINDOW_MS, handleMcpHttp, MCP_MAX_BATCH, TOOLS, type BotToolsDeps, type BrowserTab, type ToolResult } from "./vault-mcp.mts";
 
 type TempVault = Awaited<ReturnType<typeof tempVault>>;
 
@@ -174,7 +174,7 @@ test("MCP tools/list and vault_list never expose passwords", async () => {
 
     const list = await tools.handleRpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const listed = (list!.result as { tools: { name: string; inputSchema: { type: string } }[] }).tools;
-    assert.deepEqual(listed.map((x) => x.name).sort(), ["vault_fill_password", "vault_fill_username", "vault_list", "vault_save_contact", "vault_save_login", "vault_secret_file"]);
+    assert.deepEqual(listed.map((x) => x.name).sort(), ["vault_fill_password", "vault_fill_username", "vault_generate_login", "vault_list", "vault_save_contact", "vault_save_login", "vault_secret_file"]);
     for (const tool of listed) assert.equal(tool.inputSchema.type, "object");
 
     const res = await tools.handleRpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "vault_list", arguments: {} } });
@@ -227,6 +227,130 @@ test("vault_fill_password fills only on the saved site and never returns the pas
   } finally {
     await t.cleanup();
   }
+});
+
+test("generated website logins survive restart, fill on site and never become API tokens", async (ctx) => {
+  const t = await tempVault();
+  ctx.after(t.cleanup);
+  const { tools, typed } = fakeDeps(t, [{ tabId: "signup", url: "https://jobs.example.com/signup" }]);
+  const threadId = "thread-1";
+  const input = { threadId, website: "jobs.example.com", username: "new-user", title: "Example" };
+  const call = (args: Record<string, unknown>) => tools.callTool("vault_generate_login", args);
+  assert.equal((await call({ ...input, threadId: "unknown" })).isError, true);
+  assert.equal((await tools.callTool("vault_generate_login", input, { botSlug: "another", legacy: false })).isError, true);
+  assert.equal((await t.vault.list()).length, 0);
+  const result = await call(input);
+  const { loginId } = JSON.parse(textOf(result));
+  assert.ok(loginId);
+  assert.deepEqual(JSON.parse(textOf(result)), { saved: true, loginId, site: "jobs.example.com" });
+  assert.equal(typed.length, 0, "saving does not fill or register anything");
+  const reopened = createVault({ file: t.file, keyFile: t.keyFile });
+  const [login] = await reopened.list();
+  assert.equal(login.id, loginId);
+  assert.equal(login.hasPassword, true);
+  assert.equal(login.botCanRead, false);
+  assert.ok(!("password" in login));
+  const fill = await tools.callTool("vault_fill_password", { threadId, loginId });
+  const generated = typed[0].text;
+  assert.equal(generated.length, 20);
+  assert.ok(/[A-Z]/.test(generated) && /[a-z]/.test(generated) && /[0-9]/.test(generated) && /[!@#$%*_?-]/.test(generated));
+  assert.ok((await reopened.get(loginId, { reveal: true }))?.password === generated);
+  const refused = await tools.callTool("vault_secret_file", { threadId, loginId });
+  assert.equal(refused.isError, true);
+  const wrong = fakeDeps(t, [{ tabId: "elsewhere", url: "https://jobs.example.com.invalid" }]);
+  assert.equal((await wrong.tools.callTool("vault_fill_password", { threadId, loginId })).isError, true);
+  assert.equal(wrong.typed.length, 0);
+  for (const value of [result, fill, refused, await tools.callTool("vault_list"), await readFile(t.file, "utf8")]) {
+    assert.ok(!JSON.stringify(value).includes(generated));
+  }
+});
+
+test("generation checks every saved alias under the write lock and leaves collisions untouched", async (ctx) => {
+  const t = await tempVault();
+  ctx.after(t.cleanup);
+  const input = { website: "example.com", username: "Someone" };
+  const existing = await t.vault.create({ type: "login", websites: ["first.test", "www.example.com/login"], username: "someone", password: PASSWORD });
+  const before = await readFile(t.file, "utf8");
+  await assert.rejects(t.vault.generateLogin(input), { status: 409 });
+  assert.ok(before === await readFile(t.file, "utf8"));
+  assert.ok((await t.vault.get(existing.id, { reveal: true }))?.password === PASSWORD);
+  const other = { ...input, username: "second" };
+  const attempts = await Promise.allSettled([t.vault.generateLogin(other), t.vault.generateLogin(other)]);
+  assert.deepEqual(attempts.map(p => p.status), ["fulfilled", "rejected"]);
+  assert.equal((await t.vault.list()).length, 2);
+});
+
+test("generation respects site rules and rejects unsafe inputs before saving", async (ctx) => {
+  const t = await tempVault();
+  ctx.after(t.cleanup);
+  const input = { website: "https://example.test", username: "test" };
+  for (const bad of [
+    { website: "http://example.test" }, { website: "https://user@example.test" }, { website: "javascript:alert(1)" },
+    { website: "https://example.test/?code=untrusted" }, { website: "" }, { username: " " },
+    { length: 11 }, { length: 65 }, { length: 14.5 }, { length: "20" }, { symbols: "az" }, { symbols: " $" },
+    { symbols: false }, { apiToken: true }, { botCanRead: true }, { password: "supplied" }, { websites: ["second.test"] },
+  ]) await assert.rejects(t.vault.generateLogin({ ...input, ...bad }), { status: 400 });
+  assert.equal((await t.vault.list()).length, 0);
+  const short = await t.vault.generateLogin({ ...input, length: 12, symbols: "" });
+  const long = await t.vault.generateLogin({ ...input, website: "another.test", length: 64, symbols: "!" });
+  assert.ok(/^[A-Za-z0-9]{12}$/.test((await t.vault.get(short.id, { reveal: true }))!.password!));
+  const value = (await t.vault.get(long.id, { reveal: true }))!.password!;
+  assert.ok(/^[A-Za-z0-9!]{64}$/.test(value) && value.includes("!"));
+});
+
+test("vault_generate_login enforces a per-Bot rolling hourly rate cap without leaking secrets", async (ctx) => {
+  const t = await tempVault();
+  ctx.after(t.cleanup);
+  let clock = Date.parse("2026-12-23T10:00:00Z");
+  const tools = createBotTools({
+    vault: t.vault,
+    findBotByThread: async (id) => (id === "thread-1" ? { slug: "scout" } : id === "thread-2" ? { slug: "other" } : null),
+    listTabs: async () => [],
+    typeIntoTab: async () => {},
+    now: () => clock,
+  });
+  ctx.after(() => tools.stop());
+
+  const gen = (threadId: string, n: number, auth?: { botSlug: string | null; legacy: boolean }) =>
+    tools.callTool("vault_generate_login", { threadId, website: `https://site-${n}.example`, username: `user-${n}` }, auth);
+
+  // Invalid or colliding attempts do not consume quota.
+  assert.equal((await tools.callTool("vault_generate_login", { threadId: "thread-1", website: "http://insecure.example", username: "u" })).isError, true);
+
+  // First 2 logins at t=0, next 3 at t=30m hit the default rolling cap of 5/hour.
+  for (let i = 1; i <= 2; i++) {
+    const res = await gen("thread-1", i, { botSlug: "scout", legacy: false });
+    assert.equal(res.isError, undefined, `call ${i} should succeed`);
+  }
+  // Colliding duplicate does not burn quota either.
+  assert.equal((await gen("thread-1", 1, { botSlug: "scout", legacy: false })).isError, true);
+
+  clock += 30 * 60 * 1000;
+  for (let i = 3; i <= GENERATE_LOGIN_LIMIT; i++) {
+    const res = await gen("thread-1", i, { botSlug: "scout", legacy: false });
+    assert.equal(res.isError, undefined, `call ${i} should succeed`);
+  }
+
+  // 6th call within the rolling hour is refused with a clear, non-secret error message.
+  const blocked = await gen("thread-1", 6, { botSlug: "scout", legacy: false });
+  assert.equal(blocked.isError, true);
+  assert.match(textOf(blocked), /rate limit|at most 5/i);
+  assert.equal((await t.vault.list()).length, GENERATE_LOGIN_LIMIT);
+
+  // Another Bot has its own independent rolling window.
+  const otherBot = await gen("thread-2", 100, { botSlug: "other", legacy: false });
+  assert.equal(otherBot.isError, undefined, "per-Bot isolation lets other Bots generate");
+  assert.equal((await t.vault.list()).length, GENERATE_LOGIN_LIMIT + 1);
+
+  // At t=60m, the first 2 calls from t=0 expire, opening 2 slots while the 3 from t=30m remain active.
+  clock += 30 * 60 * 1000;
+  assert.equal((await gen("thread-1", 7, { botSlug: "scout", legacy: false })).isError, undefined);
+  assert.equal((await gen("thread-1", 8, { botSlug: "scout", legacy: false })).isError, undefined);
+  assert.equal((await gen("thread-1", 9, { botSlug: "scout", legacy: false })).isError, true, "still capped at 5 within rolling hour");
+
+  // After a full window passes, quota is completely clear again.
+  clock += GENERATE_LOGIN_WINDOW_MS;
+  assert.equal((await gen("thread-1", 10, { botSlug: "scout", legacy: false })).isError, undefined);
 });
 
 test("vault_save_login moves a request_secret file into the Vault", async () => {
@@ -337,6 +461,21 @@ test("MCP over HTTP needs the bearer, refuses tunnel traffic and GET", async () 
   } finally {
     server.close();
     await t.cleanup();
+  }
+});
+
+test("a tool server that needs the Bot's own token refuses the shared one", async () => {
+  const tools = { handleRpc: async (message: { id?: unknown }) => ({ jsonrpc: "2.0" as const, id: message.id, result: {} }) };
+  const server = http.createServer((req, res) => void handleMcpHttp(req, res, {
+    tools: tools as never, requireBot: true, readBody: async () => ({ jsonrpc: "2.0", id: 1, method: "ping" }),
+    resolveAuth: async (raw) => (raw === "bot" ? { botSlug: "ada", legacy: false } : raw === "shared" ? { botSlug: null, legacy: true } : null),
+  }));
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const status = async (token: string) => (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`, { method: "POST", headers: { authorization: `Bearer ${token}` } })).status;
+  try {
+    assert.deepEqual([await status("x"), await status("shared"), await status("bot")], [401, 403, 200]);
+  } finally {
+    server.close();
   }
 });
 

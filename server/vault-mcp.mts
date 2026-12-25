@@ -1,6 +1,7 @@
 // The Bots' own MCP server ("bot"), served by the gateway at POST /mcp/bot (Streamable HTTP,
 // plain JSON responses). Its tools let a Bot use the Vault without ever seeing a password:
-// the gateway types the password into the Bot's browser tab itself. New secrets come in through
+// the gateway generates new website logins and types passwords into the Bot's browser tab itself.
+// User-supplied secrets come in through
 // T3's own secure card (request_secret, delivery "file"), so asking works in every T3 client;
 // vault_save_login then moves the value from T3's file into the Vault.
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -48,12 +49,17 @@ export interface BotToolsDeps {
   secretFileTtlMs?: number;
   /** How often tokenDir is swept for expired files, besides each file's own timer. Default: a quarter of the TTL, 1–10 min. */
   sweepIntervalMs?: number;
+  /** Max logins one Bot may generate via vault_generate_login within generateLoginWindowMs. Default: 5 per rolling hour. */
+  generateLoginLimit?: number;
+  generateLoginWindowMs?: number;
   now?: () => number;
   extra?: ExtraTools | null | (() => ExtraTools | null | Promise<ExtraTools | null>);
 }
 
-const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SECRET_FILE_TTL_MS = 60 * 60 * 1000;
+export const GENERATE_LOGIN_LIMIT = 5;
+export const GENERATE_LOGIN_WINDOW_MS = 60 * 60 * 1000;
 /** A half-written token file older than this is debris from a crash. */
 const PARTIAL_FILE_MAX_AGE_MS = 60 * 1000;
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -96,6 +102,26 @@ export const TOOLS = [
       type: "object",
       properties: { loginId: { type: "string" }, threadId: threadIdProp, tabId: { type: "string" }, tabThreadId: tabThreadIdProp },
       required: ["loginId", "threadId"],
+    },
+  },
+  {
+    name: "vault_generate_login",
+    title: "Generate and save a website login",
+    description:
+      "For a new account the user authorized, check vault_list first. Generate and save a password without seeing it. Never replaces an existing login or registers the account. Use the returned loginId with vault_fill_password on the signup page.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        threadId: threadIdProp,
+        website: { type: "string", description: "The HTTPS signup origin, e.g. https://accounts.example.com." },
+        username: { type: "string", description: "The new account's username or email." },
+        title: { type: "string", description: "A short account name. Defaults to the site." },
+        hints: { type: "string", description: "When to use this login." },
+        length: { type: "integer", minimum: 12, maximum: 64, description: "Password length. Defaults to 20." },
+        symbols: { type: "string", maxLength: 32, description: "Allowed ASCII punctuation. Defaults to !@#$%*-_? . Use an empty string for letters and digits only." },
+      },
+      required: ["website", "username", "threadId"],
     },
   },
   {
@@ -177,8 +203,9 @@ function toolJson(value: unknown): ToolResult {
  * `extra` adds more tools to the same server (the Projects board): { tools, call(name, args, { botFor }) },
  * or a function returning that or null, asked on every request, so a switched-off feature's tools are neither listed nor callable.
  */
-export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs, typeIntoTab, threadLineage, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, sweepIntervalMs, now = () => Date.now(), extra: extraTools = null }: BotToolsDeps) {
+export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs, typeIntoTab, threadLineage, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, sweepIntervalMs, generateLoginLimit = GENERATE_LOGIN_LIMIT, generateLoginWindowMs = GENERATE_LOGIN_WINDOW_MS, now = () => Date.now(), extra: extraTools = null }: BotToolsDeps) {
   const timers = new Set<ReturnType<typeof setTimeout>>();
+  const generatedByBot = new Map<string, number[]>();
   const removeLater = (file: string, ms: number) => {
     const timer = setTimeout(() => { timers.delete(timer); void fs.rm(file, { force: true }).catch(() => {}); }, Math.max(0, ms));
     timer.unref?.();
@@ -376,12 +403,42 @@ export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs,
                 ? { id: i.id, type: "login", title: i.title, website: i.website, websites: repeatedValues(i, "website"), fillsOn: repeatedValues(i, "website").map(siteDomain).filter(Boolean).map(domain => `${domain} and its subdomains`).join(", ") || null, username: i.username ?? "", hasPassword: i.hasPassword, apiToken: i.botCanRead === true, hints: i.hints ?? "" }
                 : (({ createdAt: _c, updatedAt: _u, ...c }) => c)(i),
             );
-          return toolJson({ items, note: items.length ? "Passwords are never shown. Fill them with vault_fill_password; read API tokens with vault_secret_file." : "Nothing saved. Ask the user with request_secret (delivery \"file\"), then vault_save_login." });
+          return toolJson({ items, note: items.length ? "Passwords are never shown. Fill them with vault_fill_password; read API tokens with vault_secret_file." : "Nothing saved. Use vault_generate_login for an authorized new signup. For user-supplied secrets use request_secret (delivery \"file\"), then vault_save_login." });
         }
         case "vault_fill_password":
           return await fill(args, "password", auth);
         case "vault_fill_username":
           return await fill(args, "username", auth);
+        case "vault_generate_login": {
+          const { threadId, ...input } = args;
+          const bot = await botFor(threadId, auth);
+          const key = auth.botSlug ?? bot.slug;
+          const at = now();
+          const cutoff = at - generateLoginWindowMs;
+          const recent = (generatedByBot.get(key) ?? []).filter((ts) => ts > cutoff);
+          if (recent.length >= generateLoginLimit) {
+            if (recent.length) generatedByBot.set(key, recent);
+            else generatedByBot.delete(key);
+            log(`vault: rate-limited login generation, bot ${bot.slug}`);
+            return toolError(`Rate limit reached: a Bot can generate at most ${generateLoginLimit} login${generateLoginLimit === 1 ? "" : "s"} per hour. Wait before generating another, or add it in Settings › Vault.`);
+          }
+          recent.push(at);
+          generatedByBot.set(key, recent);
+          let item;
+          try {
+            item = await vault.generateLogin(input);
+          } catch (error) {
+            const list = generatedByBot.get(key);
+            if (list) {
+              const idx = list.indexOf(at);
+              if (idx !== -1) list.splice(idx, 1);
+              if (list.length === 0) generatedByBot.delete(key);
+            }
+            throw error;
+          }
+          log(`vault: generated login ${item.id}, bot ${bot.slug}`);
+          return toolJson({ saved: true, loginId: item.id, site: item.domain });
+        }
         case "vault_save_login": {
           const bot = await botFor(args.threadId, auth);
           const website = String(args.website ?? "").trim();
@@ -450,7 +507,7 @@ export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs,
           protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: "bot", title: "Bot", version: "0.1.0" },
-          instructions: "The user's Vault: saved logins, API tokens and contact info. You never see website passwords; fill them into your browser tab with vault_fill_password. To save a new one, ask with T3's request_secret (delivery \"file\"), then vault_save_login." + (extra?.instructions ? ` ${extra.instructions}` : ""),
+          instructions: "The user's Vault: saved logins, API tokens and contact info. Fill website passwords without seeing them with vault_fill_password. For an authorized new signup, check vault_list before vault_generate_login. For user-supplied secrets, use T3's request_secret (delivery \"file\"), then vault_save_login." + (extra?.instructions ? ` ${extra.instructions}` : ""),
         });
       }
       case "ping":
@@ -517,7 +574,7 @@ export const MCP_MAX_BATCH = 16;
 export async function handleMcpHttp(
   req: IncomingMessage,
   res: ServerResponse,
-  { tools, resolveAuth, readBody }: { tools: Pick<BotTools, "handleRpc">; resolveAuth: (token: string) => Promise<McpAuth | null>; readBody: (req: IncomingMessage, limit: number) => Promise<unknown> },
+  { tools, resolveAuth, readBody, requireBot = false }: { tools: Pick<BotTools, "handleRpc">; resolveAuth: (token: string) => Promise<McpAuth | null>; readBody: (req: IncomingMessage, limit: number) => Promise<unknown>; /** Refuse the legacy shared bearer, which names no Bot. */ requireBot?: boolean },
 ) {
   const sendJson = (status: number, body: unknown, headers: Record<string, string> = {}) => {
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
@@ -530,6 +587,7 @@ export async function handleMcpHttp(
   const raw = /^Bearer\s+(.+)$/iu.exec(String(req.headers.authorization ?? ""))?.[1]?.trim();
   const auth = raw ? await resolveAuth(raw).catch(() => null) : null;
   if (!auth) return sendJson(401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
+  if (requireBot && !auth.botSlug) return sendJson(403, { error: "This tool server needs the Bot's own token." });
   if (req.method !== "POST") return sendJson(405, { error: "Method not allowed" }, { allow: "POST" });
 
   let body: RpcMessage;

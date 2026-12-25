@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, Sparkles, TriangleAlert, X } from "lucide-react";
+import { ChatLimits } from "./ChatLimits";
+import { workspaceEnvironment } from "../lib/workspaceTransport";
 import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
 import { ComposerFileDrop, composerBlocked } from "./ComposerFileDrop";
+import { hasBlockingOverlay } from "./optionalView";
 import { useVoiceSettings } from "./voiceSettings";
-import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voiceChat";
+import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voicePrefs";
 import { isIOSWebKit, logDictation, shouldProbeMicrophoneForBrowserSpeech, startBrowserDictation, type BrowserDictationHandle, type DictationEndReason, type DictationEngineId } from "../lib/browserDictation";
 import type { Recording } from "../lib/t3Speech";
 import type { LiveDictation } from "../lib/cloudLive";
@@ -14,10 +17,10 @@ import { useReportLocalActivity } from "./ActivityAvatar";
 import { botProject, canStartFresh, setBotModel, setDetailsOpen, startSideChat, toast, useApp } from "../store";
 import { dispatchThread } from "../lib/t3";
 import { Outbox } from "./Outbox";
-import { chatModelFrom } from "../lib/routines";
+import { chatModelFrom } from "../lib/routineBasics";
 import { evaluateVisionGuard } from "../lib/visionGuard";
 import { canStartSideChat, parseSideCommand } from "../lib/sideChats";
-import type { Bot } from "../lib/types";
+import type { Bot, Run } from "../lib/types";
 import { composerFocusBehavior, isClearCommand, listNewline, replaceText } from "../lib/chatBehavior";
 import { useMobileChat } from "../lib/useMobileChat";
 import { useComposerStack } from "../lib/composerStack";
@@ -29,13 +32,24 @@ import { StopAllButton, useThreadRunning } from "./RunControls";
 import { WorkFeedback } from "./QueuedWork";
 import { MentionMenu } from "./MentionMenu";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
+import { matchingPromptSuggestion, watchPromptSuggestion, type PromptSuggestion } from "../lib/promptSuggestion";
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
-export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[] }) {
+const IDLE_QUESTION_SUBSCRIBE = () => () => {};
+const NO_QUESTION = () => false;
+
+export function ChatComposer({ bot, threadId, latestRun, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; latestRun?: Pick<Run, "id" | "status"> | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
+  const data = useApp((s) => threadId ? s.threadData[threadId] : undefined);
+  const questionOwner = useMemo(() => draft.pendingQuestionDraft(data), [draft, data]);
+  const question = useSyncExternalStore(
+    questionOwner ? questionOwner.subscribe : IDLE_QUESTION_SUBSCRIBE,
+    questionOwner ? questionOwner.getEditable : NO_QUESTION,
+    questionOwner ? questionOwner.getEditable : NO_QUESTION,
+  );
   const { setText, setReply, setFresh } = draft;
   // A native picker may finish after the original draft has left the idle cache.
   const addFiles = (files: FileList | File[]) => chatDraft(bot, threadId).addFiles(files);
@@ -75,6 +89,8 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const currentModel = mainThread
     ? chatModelFrom(bot, shell, project)
     : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
+  const showChatLimits = useApp((s) => s.settings?.showChatLimits === true);
+  const usageProvider = providers.find(p => p.instanceId === currentModel?.instanceId);
   const visionGuard = useMemo(
     () => evaluateVisionGuard({ selection: currentModel, providers, attachments: atts }),
     [currentModel, providers, atts],
@@ -245,8 +261,10 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   }, [setText]);
   const focusRef = useRef(focus);
   focusRef.current = focus;
+  const suppressEntryFocusRef = useRef(suppressEntryFocus);
+  suppressEntryFocusRef.current = suppressEntryFocus;
   useEffect(() => {
-    focus.onEntry(ta.current, { blocked: composerBlocked(ta.current) });
+    focus.onEntry(ta.current, { blocked: Boolean(suppressEntryFocusRef.current?.()) || composerBlocked(ta.current) || hasBlockingOverlay() });
   }, [draft, focus]);
   const replying = !!replyTo;
   useEffect(() => {
@@ -281,6 +299,52 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     ta.current.focus({ preventScroll: true });
   }, [replying]);
   const stacked = useComposerStack(ta, text, draft);
+
+  // T3 Code's suggested next message. Nothing subscribes unless T3's own setting is on.
+  const promptSuggestionsOn = useApp((s) => s.promptSuggestions && !embedded && !offline);
+  const threadRuns = useApp((s) => (latestRun === undefined && threadId ? s.threadData[threadId]?.runs : undefined));
+  const effectiveLatestRun = useMemo<Pick<Run, "id" | "status"> | null>(() => {
+    if (latestRun !== undefined) return latestRun;
+    if (!threadRuns) return null;
+    let latest: Run | undefined;
+    for (const run of Object.values(threadRuns)) {
+      if (!latest || run.ordinal > latest.ordinal) latest = run;
+    }
+    return latest ?? null;
+  }, [latestRun, threadRuns]);
+  const [suggestionState, setSuggestionState] = useState<{ threadId: string; suggestion: PromptSuggestion } | null>(null);
+  useEffect(() => {
+    if (!threadId || !promptSuggestionsOn) {
+      setSuggestionState(null);
+      return;
+    }
+    // One stream for the open thread; the switch to another thread cancels it and clears the old value.
+    const stop = watchPromptSuggestion(threadId, (next) => {
+      setSuggestionState(next ? { threadId, suggestion: next } : null);
+    });
+    return () => {
+      stop();
+      setSuggestionState(null);
+    };
+  }, [threadId, promptSuggestionsOn]);
+  useEffect(() => {
+    // A run that just started already has its next step: a suggestion from the turn before it is stale.
+    if (working) setSuggestionState(null);
+  }, [working]);
+  const suggestion = suggestionState && suggestionState.threadId === threadId ? suggestionState.suggestion : null;
+  /** Empty, idle, not answering a question, not starting fresh, and not dictating or sending: the only state where a suggestion fits. */
+  const shownSuggestion = !text && !atts.length && !sending && !working && !replyTo && !fresh && !question
+    && !listening && !pendingStart && !transcribing && !inVoiceChat
+    ? matchingPromptSuggestion(suggestion, effectiveLatestRun)
+    : null;
+  const acceptSuggestion = () => {
+    const value = shownSuggestion;
+    if (!value) return;
+    setText(value);
+    const el = ta.current;
+    // Phones keep the keyboard down until the user taps, as everywhere else in the composer.
+    if (el && !mobile) requestAnimationFrame(() => { if (composerBlocked(el)) return; el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); });
+  };
 
   const t3Voice = useApp((s) => s.runtimeFeatures.voiceTranscription);
   useEffect(() => {
@@ -451,6 +515,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     let endReason: DictationEndReason = "user-stop";
     const startedAt = Date.now();
     let session: LiveDictation | null = null;
+    let unwatchDraft: (() => void) | undefined;
     const handle = {
       // The second tap stops the microphone; the last phrase still arrives, so wait for it.
       stop: () => { endReason = "user-stop"; setTranscribing(true); session?.stop(); },
@@ -462,8 +527,8 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
         signal,
         onText: (spoken) => {
           if (!isSessionCurrent(sessionToken)) { session?.cancel(); return; }
-          // Typing or sending while dictating wins: stop rather than overwrite the draft.
-          if (target.getSnapshot().text !== written) { endReason = "draft-changed"; session?.stop(); return; }
+          // Typing or sending while dictating wins: end it now rather than overwrite the draft or wait for words nobody will see.
+          if (target.getSnapshot().text !== written) { endReason = "draft-changed"; session?.cancel(); return; }
           hadText = true;
           written = appendDictation(baseText, spoken, currentLang);
           target.setText(written);
@@ -477,6 +542,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
         onLimit: () => { if (isSessionCurrent(sessionToken)) toast("Dictation stopped after 5 minutes."); },
         onEnd: () => {
           sessionEnded = true;
+          unwatchDraft?.();
           logDictation("end", { engine, lang: currentLang, reason: endReason, durationMs: Math.max(0, Date.now() - startedAt), restartCount: 0, hadText });
           if (activeRec.current === handle) activeRec.current = null;
           if (mounted.current) { setListening(false); setTranscribing(false); }
@@ -490,6 +556,9 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     }
     if (!isSessionCurrent(sessionToken)) { endReason = "unmount"; session.cancel(); return; }
     if (sessionEnded || session.active === false) return;
+    unwatchDraft = target.subscribe(() => {
+      if (target.getSnapshot().text !== written) { endReason = "draft-changed"; session?.cancel(); }
+    });
     logDictation("start", { engine, lang: currentLang });
     activeRec.current = handle;
     setListening(true);
@@ -560,12 +629,18 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     setListening(true);
   };
 
-  const placeholder = embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name });
+  const placeholder = question && !atts.length && !replyTo && !fresh
+    ? t("cards.question.yourAnswer")
+    : !mobile && shownSuggestion ? shownSuggestion
+    : embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name });
   return (
     <div className="chat-composer shrink-0 px-5 pb-5">
       {!archived && <ComposerFileDrop textarea={ta} onFiles={addFiles} activate={focus.onPointerDown}
         target={!embedded && threadId === botMainThreadKey(bot) ? `bot:${bot.slug}` : undefined} />}
       <div className="composer-content mx-auto w-full max-w-[820px]">
+        {showChatLimits && mainThread && !embedded && !offline && !archived && !workspaceEnvironment(threadId) && usageProvider && (
+          <ChatLimits instanceId={usageProvider.instanceId} />
+        )}
         <div ref={shellRef} className="composer-shell relative rounded-[22px] border border-line bg-elevated focus-within:border-line-strong">
           {mention && !archived && suggestions.length > 0 && (
             <MentionMenu
@@ -634,6 +709,13 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
               <span>{t("chat.composer.offlineDraftNotice")}</span>
               {canQueue && <button type="button" className="min-h-8 font-medium text-fg underline" onClick={() => draft.submit({ asMessage: true })}>{t("chat.outbox.queue")}</button>}
             </div>
+          )}
+          {/* Phones have no Tab, so the suggestion itself is the button. */}
+          {mobile && shownSuggestion && (
+            <button type="button" className="composer-suggestion" aria-label={`${t("chat.composer.useSuggestion")}: ${shownSuggestion}`} title={t("chat.composer.useSuggestion")} onClick={acceptSuggestion}>
+              <Sparkles size={14} aria-hidden="true" />
+              <span>{shownSuggestion}</span>
+            </button>
           )}
           <div className="composer-controls flex items-end gap-1.5 p-1.5" data-expanded={replying} data-stacked={stacked}>
             <ComposerActions mobile={mobile} onFiles={addFiles} actions={composerActions} resetKey={`${bot.slug}:${threadId ?? ""}`} />
@@ -715,6 +797,13 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                     setMention(null);
                     return;
                   }
+                }
+                // Unmodified Tab fills in T3 Code's suggestion without sending, as Tab does in T3 Code itself.
+                // The @ menu above keeps Tab while it is open, since picking a Bot comes first.
+                if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && shownSuggestion) {
+                  e.preventDefault();
+                  acceptSuggestion();
+                  return;
                 }
                 // A new line in a list item continues the list: Shift+Enter on desktop, Enter on mobile.
                 if (e.key === "Enter" && (mobile || e.shiftKey)) {

@@ -36,6 +36,11 @@ final class WebController: NSObject {
     @ObservationIgnored private var popups: [ObjectIdentifier: WKWebView] = [:]
     @ObservationIgnored private var downloads: [ObjectIdentifier: URL] = [:]
     @ObservationIgnored private var photoPickerBridge: PhotoPickerBridge?
+    /// The page's open alert, confirm or prompt. Weak: only its alert's buttons keep it, so an alert
+    /// that goes away without a tap takes the dialog with it, which answers WebKit.
+    @ObservationIgnored private weak var activeDialog: ScriptDialog?
+    /// The alert that shows `activeDialog`: the only thing cancelling takes off screen.
+    @ObservationIgnored private weak var activeAlert: UIAlertController?
     /// The person tapped a link or sent a form; the page's next navigations may leave the app.
     @ObservationIgnored private var userNavigation = false
     /// The page went to Cloudflare Access's sign-in and has not come back to the gateway yet.
@@ -102,6 +107,8 @@ final class WebController: NSObject {
     func load(_ url: URL) {
         guard origin.matches(url) else { return }
         failure = nil
+        // An open alert, confirm or prompt holds the page's process until it is answered, and the load with it.
+        cancelActiveDialog()
         webView.load(URLRequest(url: url))
     }
 
@@ -174,9 +181,11 @@ final class WebController: NSObject {
 
     var topPresenter: UIViewController? { presenter }
 
-    /// Ends the page's attachment picker bridge before this controller is replaced or dropped: an
-    /// open picker request is cancelled and answered, and the script message handlers are removed.
+    /// Ends the page's dialog and attachment picker bridge before this controller is replaced or
+    /// dropped: an open dialog or picker request is cancelled and answered, and the script message
+    /// handlers are removed.
     func detach() {
+        cancelActiveDialog()
         photoPickerBridge?.cancelActiveRequest()
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
     }
@@ -196,6 +205,41 @@ final class WebController: NSObject {
         let origin = frame.securityOrigin
         return view === webView && presenter != nil
             && policy.allowsDialogs(scheme: origin.protocol, host: origin.host, port: origin.port, isMainFrame: frame.isMainFrame)
+    }
+
+    /// Shows a page's dialog, or answers it as cancelled when it can't be shown: UIKit drops a
+    /// presentation while the presenter is mid-transition or already presenting.
+    private func present(_ alert: UIAlertController, for dialog: ScriptDialog, from frame: WKFrameInfo, in view: WKWebView) {
+        // One already answered, or whose alert is off screen, no longer holds its place.
+        if activeAlert?.presentingViewController == nil { cancelActiveDialog() }
+        guard allowsDialogs(frame, in: view), activeDialog == nil,
+              let presenter, presenter.viewIfLoaded?.window != nil,
+              presenter.presentedViewController == nil,
+              !presenter.isBeingDismissed,
+              !presenter.isBeingPresented else {
+            dialog.cancel()
+            return
+        }
+        activeDialog = dialog
+        activeAlert = alert
+        dialog.willPresent()
+        presenter.present(alert, animated: true) { [weak dialog] in dialog?.didPresent() }
+        if alert.presentingViewController == nil { cancelActiveDialog() }
+    }
+
+    /// Answers the open dialog, if any, as cancelled, and takes its alert down once it is fully on screen.
+    private func cancelActiveDialog() {
+        guard let dialog = activeDialog else { return }
+        let alert = activeAlert
+        activeDialog = nil
+        activeAlert = nil
+        dialog.cancel()
+        dialog.whenPresented { [weak alert] in
+            // With something presented over it, `dismiss` would take that down instead of the alert.
+            guard let alert, alert.presentingViewController != nil, alert.presentedViewController == nil,
+                  !alert.isBeingDismissed else { return }
+            alert.dismiss(animated: false)
+        }
     }
 }
 
@@ -256,7 +300,8 @@ extension WebController: WKNavigationDelegate {
     func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
         guard view === webView else { return }
         failure = nil
-        // The page that asked for attachments is gone: cancel its picker request and loads.
+        // The page that asked is gone: cancel its dialog, and its picker request and loads.
+        cancelActiveDialog()
         photoPickerBridge?.cancelActiveRequest()
     }
 
@@ -290,6 +335,7 @@ extension WebController: WKNavigationDelegate {
     /// iOS may end the page's process under memory pressure, which leaves a blank view: load it again.
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
         guard view === webView else { closePopup(view); return }
+        cancelActiveDialog()
         photoPickerBridge?.cancelActiveRequest()
         retry()
     }
@@ -340,31 +386,33 @@ extension WebController: WKUIDelegate {
 
     func webView(_ view: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping () -> Void) {
-        guard allowsDialogs(frame, in: view), let presenter else { completionHandler(); return }
+        let dialog = ScriptDialog { completionHandler() }
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
-        presenter.present(alert, animated: true)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in dialog.answer { completionHandler() } })
+        present(alert, for: dialog, from: frame, in: view)
     }
 
     // Memory's Forget asks with confirm(); WebKit answers false unless the app shows it.
     func webView(_ view: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping (Bool) -> Void) {
-        guard allowsDialogs(frame, in: view), let presenter else { completionHandler(false); return }
+        let dialog = ScriptDialog { completionHandler(false) }
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
-        presenter.present(alert, animated: true)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in dialog.cancel() })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in dialog.answer { completionHandler(true) } })
+        present(alert, for: dialog, from: frame, in: view)
     }
 
     // The sidebar names a new section with prompt().
     func webView(_ view: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping (String?) -> Void) {
-        guard allowsDialogs(frame, in: view), let presenter else { completionHandler(nil); return }
+        let dialog = ScriptDialog { completionHandler(nil) }
         let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
         alert.addTextField { $0.text = defaultText }
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in completionHandler(alert?.textFields?.first?.text ?? "") })
-        presenter.present(alert, animated: true)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in dialog.cancel() })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
+            dialog.answer { completionHandler(alert?.textFields?.first?.text ?? "") }
+        })
+        present(alert, for: dialog, from: frame, in: view)
     }
 }
 

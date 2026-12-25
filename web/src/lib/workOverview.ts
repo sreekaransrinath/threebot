@@ -1,5 +1,6 @@
 import { sameConversation, type Conversation, type PendingDraft } from "../../../shared/reviewed-actions.mts";
 import { routineOwner, type RoutineRecord } from "./routineAlerts.ts";
+import { isUserFacingPendingRuntimeRequest } from "./runtimeRequests.ts";
 import { threadGroupOf, type ThreadGroupMachines, type ThreadPlace } from "./threadGroups.ts";
 import type { Bot, Machine, ScheduledTask, Subagent, ThreadGroup, ThreadShell } from "./types.ts";
 
@@ -117,7 +118,7 @@ export function workOwner(id: string, ancestry: WorkAncestry, roots: Map<string,
 export type WorkTiming = { startedAt: string | null; endedAt: string | null };
 
 export type WorkState = (
-  | { group: "needs"; status: "Needs you"; request: { kind: "inline"; id: string } | { kind: "linked" } | { kind: "draft"; state: PendingDraft["state"] }; at: string }
+  | { group: "needs"; status: "Needs you"; request: { kind: "inline"; id: string; count?: number } | { kind: "linked"; count?: number } | { kind: "draft"; state: PendingDraft["state"] }; at: string }
   /** A run that failed or hit an error since the user last opened the thread, within the last day. */
   | { group: "needs"; status: "Failed"; request: null; at: string }
   | { group: "working"; status: "Working"; at: string | null }
@@ -144,14 +145,42 @@ export type WorkRow = {
   place?: ThreadPlace;
 } & WorkState;
 
+/** All user-facing pending request ids reported by a thread shell, deduplicated in order. */
+export function shellPendingRequestIds(thread: ThreadShell | undefined): string[] {
+  if (!thread || thread.archivedAt) return [];
+  const ids: string[] = [];
+  const add = (id: unknown) => {
+    if (typeof id === "string" && id && !ids.includes(id)) ids.push(id);
+  };
+  if (isUserFacingPendingRuntimeRequest(thread.pendingRuntimeRequest)) add(thread.pendingRuntimeRequest?.id);
+  if (Array.isArray(thread.pendingRuntimeRequests)) {
+    for (const req of thread.pendingRuntimeRequests) {
+      if (isUserFacingPendingRuntimeRequest(req)) add(req?.id);
+    }
+  }
+  if (Array.isArray(thread.pendingQuestionRequestIds)) {
+    for (const id of thread.pendingQuestionRequestIds) add(id);
+  }
+  return ids;
+}
+
 export function workState(thread: ThreadShell | undefined, agent?: Subagent, now = Date.now()): WorkState | undefined {
-  const request = thread?.pendingRuntimeRequest;
+  const pendingIds = shellPendingRequestIds(thread);
+  const requestId = pendingIds[0];
   // Native subagents can have a chat shell without a run. Their parent records the outcome.
   const shellStatus = thread?.activityRunStatus ?? thread?.status;
-  if (request && !thread.archivedAt) {
+  if (requestId && thread && !thread.archivedAt) {
     // A request usually waits inside a run that is still going: its start says how long it has been at it.
     const startedAt = shellStatus && active.has(shellStatus) ? runStart(thread.activityRunStartedAt ?? thread.latestRunStartedAt) : null;
-    return { group: "needs", status: "Needs you", request: { kind: "inline", id: request.id }, at: thread.updatedAt, startedAt, endedAt: null };
+    const count = pendingIds.length;
+    return {
+      group: "needs",
+      status: "Needs you",
+      request: { kind: "inline", id: requestId, ...(count > 1 ? { count } : {}) },
+      at: thread.updatedAt,
+      startedAt,
+      endedAt: null,
+    };
   }
 
   const shellAt = shellStatus && active.has(shellStatus) ? thread?.activityRunStartedAt ?? thread?.latestRunStartedAt ?? thread?.latestRunRequestedAt

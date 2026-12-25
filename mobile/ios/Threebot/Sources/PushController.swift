@@ -34,7 +34,22 @@ final class PushController {
     @ObservationIgnored private var signingOut: [ObjectIdentifier: Int] = [:]
     /// A tapped notification that arrived before the web view existed (a cold launch).
     @ObservationIgnored private var pendingOpen: PushNotice?
+    /// Opens a tapped notification's page on the gateway it belongs to (`AppModel` sets it).
+    @ObservationIgnored var openPage: ((URL, WebController) -> Void)?
+    /// Whether the app shows the page, rather than Change Server in front of it (`AppModel` keeps it).
+    @ObservationIgnored var isPageVisible = true {
+        didSet {
+            guard isPageVisible != oldValue else { return }
+            sendPresence(force: false)
+        }
+    }
     @ObservationIgnored private var presenceTask: Task<Void, Never>?
+    @ObservationIgnored private var presenceSendTask: Task<Void, Never>?
+    @ObservationIgnored private var presenceGeneration: UInt64 = 0
+    @ObservationIgnored private var presenceSendAgain = false
+    @ObservationIgnored private var presenceForce = false
+    /// True once a non-nil view claim has been dispatched, until a `nil` clear succeeds.
+    @ObservationIgnored private var presenceClaimMayBeActive = false
     @ObservationIgnored private var reportedView: String??
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private let pauses = PushPauses()
@@ -79,6 +94,8 @@ final class PushController {
         status.failure = nil
         status.paused = web.map { pauses.isPaused($0.origin) } ?? false
         testResult = nil
+        cancelPresenceSend()
+        presenceClaimMayBeActive = false
         reportedView = nil
         requestSync()
         if let pendingOpen, let web { self.pendingOpen = nil; open(pendingOpen, in: web) }
@@ -176,6 +193,8 @@ final class PushController {
         // registers; it gets 20 seconds, then it is cancelled and no longer waited on, so leaving a
         // gateway that stopped answering can't hang.
         let id = ObjectIdentifier(web)
+        pendingOpen = nil
+        if self.web === web { cancelPresenceSend() }
         Self.enterGuard(id, &leaving)
         defer { Self.exitGuard(id, &leaving) }
         await finishSync(within: .seconds(20))
@@ -212,6 +231,8 @@ final class PushController {
 
     /// Sign Out of this gateway starts. Pair each call with `endSignOut(for:)`.
     func beginSignOut(for web: WebController) {
+        pendingOpen = nil
+        if self.web === web { cancelPresenceSend() }
         Self.enterGuard(ObjectIdentifier(web), &signingOut)
     }
 
@@ -241,9 +262,12 @@ final class PushController {
 
     // MARK: Delivered notifications
 
-    /// While the app is in front, a notice about what the page already shows stays quiet.
+    /// While the app is in front, a notice from this gateway about what the page already shows stays
+    /// quiet, unless Change Server covers the page or the gateway is being left or signed out of.
     func presentation(for notice: PushNotice) -> UNNotificationPresentationOptions {
-        if let web, let view = PushView.current(page: web.pageURL, on: web.origin), view.shows(notice.userInfo) { return [] }
+        if isPageVisible, let web, !isLeaving(web), !isSigningOut(web),
+           let view = PushView.current(page: web.pageURL, on: web.origin),
+           view.shows(notice.userInfo, forOriginHash: originHash) { return [] }
         return [.banner, .list, .sound]
     }
 
@@ -273,10 +297,11 @@ final class PushController {
     private func open(_ notice: PushNotice, in web: WebController) {
         let userInfo = notice.userInfo
         guard NotificationLink.belongs(userInfo, toOriginHash: BotSwitcher.originHash(for: web.origin.url)) else { return }
-        if let target = NotificationLink.target(for: userInfo, on: web.origin) { web.load(target) }
+        if let target = NotificationLink.target(for: userInfo, on: web.origin) { openPage?(target, web) }
     }
 
-    private func isLeaving(_ web: WebController) -> Bool { leaving[ObjectIdentifier(web)] != nil }
+    /// Whether this gateway is being told to stop (Change Server, Forget, Sign Out).
+    func isLeaving(_ web: WebController) -> Bool { leaving[ObjectIdentifier(web)] != nil }
     private func isSigningOut(_ web: WebController) -> Bool { signingOut[ObjectIdentifier(web)] != nil }
 
     private static func enterGuard(_ id: ObjectIdentifier, _ counts: inout [ObjectIdentifier: Int]) {
@@ -414,16 +439,67 @@ final class PushController {
         }
     }
 
+    private func cancelPresenceSend() {
+        presenceGeneration &+= 1
+        presenceSendAgain = false
+        presenceForce = false
+        presenceSendTask?.cancel()
+        presenceSendTask = nil
+    }
+
     /// Tells the gateway what is on screen, when it changed or `force` (the 15-second repeat).
+    /// Serialized like `requestSync()`: a newer view waits for an in-flight write to finish rather
+    /// than cancelling it, so an older claim can never land after its clear.
     private func sendPresence(force: Bool) {
-        guard status.registered, let token = status.token, let client, let web else { return }
-        let view = isActive ? PushView.current(page: web.pageURL, on: web.origin) : nil
-        if !force, reportedView == .some(view?.key) { return }
-        // Nothing reported yet and nothing on screen: nothing to clear.
-        if view == nil && reportedView == nil { return }
-        reportedView = .some(view?.key)
-        Task {
-            try? await client.reportPresence(token: token, view: view, cookieHeader: await web.cookieHeader(for: "/api/push/apns/presence"))
+        guard status.registered, let client, let web,
+              !isLeaving(web), !isSigningOut(web) else {
+            cancelPresenceSend()
+            return
+        }
+        presenceForce = presenceForce || force
+        if presenceSendTask != nil {
+            presenceSendAgain = true
+            return
+        }
+        presenceGeneration &+= 1
+        let generation = presenceGeneration
+        presenceSendTask = Task {
+            defer { if self.presenceGeneration == generation { self.presenceSendTask = nil } }
+            repeat {
+                guard self.presenceGeneration == generation, !Task.isCancelled else { return }
+                presenceSendAgain = false
+                let forcePass = presenceForce
+                presenceForce = false
+                guard status.registered, status.token != nil,
+                      self.client === client, self.web === web,
+                      !isLeaving(web), !isSigningOut(web) else { return }
+                let view = isActive && isPageVisible ? PushView.current(page: web.pageURL, on: web.origin) : nil
+                if view == nil && !presenceClaimMayBeActive { continue }
+                if !forcePass, view != nil, reportedView == .some(view?.key) { continue }
+                let cookies = await web.cookieHeader(for: "/api/push/apns/presence")
+                guard self.presenceGeneration == generation, !Task.isCancelled,
+                      status.registered, let liveToken = status.token,
+                      self.client === client, self.web === web,
+                      !isLeaving(web), !isSigningOut(web) else { return }
+                let currentView = isActive && isPageVisible ? PushView.current(page: web.pageURL, on: web.origin) : nil
+                if currentView != view {
+                    presenceSendAgain = true
+                    presenceForce = presenceForce || forcePass
+                    continue
+                }
+                if view != nil { presenceClaimMayBeActive = true }
+                // Clear before dispatch so a dropped response cannot make a return to the prior view skip its update.
+                reportedView = nil
+                do {
+                    try await client.reportPresence(token: liveToken, view: view, cookieHeader: cookies)
+                    if self.presenceGeneration == generation, self.client === client, self.web === web {
+                        reportedView = .some(view?.key)
+                        if view == nil { presenceClaimMayBeActive = false }
+                    }
+                } catch {
+                    // Keep reportedView and presenceClaimMayBeActive so the next heartbeat or transition retries.
+                }
+            } while self.presenceGeneration == generation && presenceSendAgain && !Task.isCancelled
         }
     }
 }

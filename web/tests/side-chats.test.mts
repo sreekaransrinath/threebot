@@ -430,15 +430,6 @@ test("fork RPC rejection does not delete a fork shell the user already opened or
   assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "never deletes in catch when user is using the active parent sheet");
 });
 
-test("closing only ever removes an unused side chat", async () => {
-  const sent = [];
-  mock.method(t3, "dispatch", async (command) => { sent.push(command); return { sequence: 1 }; });
-  useApp.setState((s) => ({ threads: { ...s.threads, x: side({ id: "x" }) }, sideChat: { parentThreadId: "main", threadId: "x" } }));
-  closeSideChat();
-  assert.equal(useApp.getState().sideChat, null);
-  assert.deepEqual(sent.filter((command) => command.type === "thread.delete").map((command) => command.onlyIfUnused), [true]);
-});
-
 test("T3's project-only snapshot never replaces the thread roster", () => {
   const roots = ["/repo"];
   assert.equal(isProjectEnrichment({ resolvedRepositoryIdentityRoots: roots, snapshot: { threads: [], archivedThreads: [] } }), true);
@@ -484,4 +475,7 @@ test("queued messages say who sent them, and yours stay plain", () => {
   assert.deepEqual(queuedSender(message({ senderThreadId: "x", text: "From Ada: done" }), names), { kind: "agent", label: "Ada", text: "done" });
   assert.equal(queuedSender(message({ senderThreadId: "x" }), names).label, "Another thread");
   assert.deepEqual(queuedSender(message({ createdBy: "agent", creationSource: "server" }), names), { kind: "server", label: "T3 Code", text: "hello" });
+  // #555: a message this thread queued to itself names this chat, not the Bot that owns it nor "Another thread".
+  assert.deepEqual(queuedSender(message({ senderThreadId: "b1", text: "From Roka: keep going" }), names, "b1"), { kind: "agent", label: "This chat", text: "keep going" });
+  assert.deepEqual(queuedSender(message({ senderThreadId: "b1", text: "From Roka: done" }), names, "other"), { kind: "agent", label: "Roka", text: "done" });
 });

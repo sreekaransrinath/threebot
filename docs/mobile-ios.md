@@ -29,7 +29,7 @@ New to using T3 Code from your phone? Start with [Use T3 Code from your phone](p
 
 ### iOS Push Behavior & Requirements
 
-- **HTTPS and non-localhost VAPID contact:** Apple's push service (`web.push.apple.com`) rejects subscriptions signed with a `localhost` VAPID contact. Threebot signs pushes with `VAPID_SUBJECT` when configured, falling back to `APP_URL` or the HTTPS origin you subscribed from. If your gateway sits behind a reverse proxy and iOS rejects subscription, set `APP_URL=https://<your-host>` or `VAPID_SUBJECT=mailto:you@example.com` in `~/.threebot/.env` and restart.
+- **HTTPS and non-localhost VAPID contact:** Apple's push service (`web.push.apple.com`) rejects pushes signed with a `localhost` VAPID contact. Threebot signs pushes with `VAPID_SUBJECT` when configured, falling back to `APP_URL`, then the HTTPS origin you subscribed from, then `https://threebot.dev`. To name your own contact, for example behind a reverse proxy, set `APP_URL=https://<your-host>` or `VAPID_SUBJECT=mailto:you@example.com` in `~/.threebot/.env` and restart.
 - **Presence-based suppression (no silent drops):** Safari revokes a push subscription after three pushes that fail to show a visible notification. Threebot's service worker always displays every push it receives, and the gateway suppresses pushes for the conversation currently open on your phone using active presence heartbeats (`POST /api/push/presence`).
 - **Notification stacking & deep links:** iOS does not coalesce notifications with the same tag the way Android does, so multiple alerts stack in Notification Center. Tapping any notification opens the exact Bot, Room, routine thread, or pending approval/question card.
 - **Per-Bot & per-routine controls:** Mute noisy Bots individually in **Bot Details → Notifications**. Own-thread routines start silent by default; opt in per routine under **Bot Details → Routines**.
@@ -42,7 +42,7 @@ New to using T3 Code from your phone? Start with [Use T3 Code from your phone](p
 1. Enable **Tailscale** in **Settings → Remote access** on the machine running Threebot (requires [HTTPS certificates](https://login.tailscale.com/admin/dns) enabled in your tailnet).
 2. Install the **Tailscale** app from the iOS App Store, sign in to the same tailnet, and turn the VPN toggle on.
 3. Open `https://<machine>.<tailnet>.ts.net` (or your shared failover URL `https://threebot.<tailnet>.ts.net` if you host `svc:threebot`) in Safari and add it to your Home Screen.
-4. Tailscale Serve authenticates your tailnet identity automatically — no Threebot password prompt is required.
+4. Tailscale Serve identifies you by your tailnet account. If you set a Threebot password, you also sign in with it on each device.
 
 ### Cloudflare Access (Custom Domain + Google Sign-In)
 

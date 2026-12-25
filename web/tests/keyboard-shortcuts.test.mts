@@ -102,6 +102,7 @@ const bundle = await buildOnce({
             export * from ${JSON.stringify(`${src}lib/shortcuts.ts`)};
             export { handleGlobalShortcutKeydown } from ${JSON.stringify(`${src}App.tsx`)};
             export { SettingsDialog } from ${JSON.stringify(`${src}components/SettingsDialog.tsx`)};
+            export { KeyboardShortcutsDialog } from ${JSON.stringify(`${src}components/KeyboardShortcutsDialog.tsx`)};
             export { Sidebar } from ${JSON.stringify(`${src}components/Sidebar.tsx`)};
             export { HtmlRenderDialog } from ${JSON.stringify(`${src}components/HtmlRenderDialog.tsx`)};
             export { HtmlRenderFrame } from ${JSON.stringify(`${src}components/HtmlRenderFrame.tsx`)};
@@ -133,6 +134,7 @@ const {
   globalShortcutsActive,
   handleGlobalShortcutKeydown,
   SettingsDialog,
+  KeyboardShortcutsDialog,
   Sidebar,
   HtmlRenderDialog,
   HtmlRenderFrame,
@@ -262,6 +264,20 @@ test("isStandaloneAppWindow detects PWA display modes, iOS standalone, and Windo
   assert.equal(isStandaloneAppWindow(), true, "explicit desktop flag detected");
 });
 
+test("the Mac app's desktop flag turns on shortcuts in auto mode and Cmd+, opens Settings", () => {
+  assert.equal(globalShortcutsActive("auto"), false, "regular tab before the flag");
+  // The same property shape macos/Sources/ThreebotMacCore/DesktopShell.swift defines at document start.
+  Object.defineProperty(window, "__threebotDesktop", { value: true, configurable: true });
+  assert.equal(isStandaloneAppWindow(), true);
+  assert.equal(globalShortcutsActive("auto"), true);
+  assert.equal(Reflect.set(window, "__threebotDesktop", false), false, "the flag is read-only");
+  assert.equal(isStandaloneAppWindow(), true, "page code cannot clear the flag by assignment");
+  const { event, handled } = dispatchShortcut(",");
+  assert.equal(handled, true);
+  assert.equal(event.defaultPrevented, true, "the page answers Cmd+, so the native menu does not also fire");
+  assert.equal(useApp.getState().dialog, "settings");
+});
+
 test("preference persistence defaults to auto and resolves policy across auto, always, and off", () => {
   assert.equal(DEFAULT_KEYBOARD_SHORTCUTS_MODE, "auto");
   assert.equal(readKeyboardShortcutsMode(), "auto");
@@ -299,6 +315,7 @@ test("auto mode ignores Cmd/Ctrl+1..9, N, comma, B, I, K in regular browser tabs
       ["b", { altKey: true }],
       ["i", {}],
       ["k", {}],
+      ["/", {}],
     ] as const) {
       const { event, handled } = dispatchShortcut(key, { ...mod, ...extra });
       assert.equal(handled, false, `${JSON.stringify(mod)}+${key} not handled in regular tab`);
@@ -353,7 +370,7 @@ test("always mode activates shortcuts in regular browser tabs and off mode disab
   setDisplayMode("(display-mode: standalone)", true);
   setKeyboardShortcutsMode("off");
   useApp.setState({ dialog: null, page: null, selected: "alpha", sidebarCompact: false, detailsOpen: false });
-  for (const key of ["k", ",", "n", "i", "b", "2"]) {
+  for (const key of ["k", "/", ",", "n", "i", "b", "2"]) {
     const { event, handled } = dispatchShortcut(key);
     assert.equal(handled, false);
     assert.equal(event.defaultPrevented, false);
@@ -506,4 +523,36 @@ test("HtmlRenderDialog and HtmlRenderFrame respect shortcut policy for Cmd/Ctrl+
   });
   assert.equal(escEvent.defaultPrevented, true);
   assert.equal(dialogClosed, 1);
+});
+
+test("Cmd/Ctrl+/ opens shortcut help only for an unmodified, active combination", () => {
+  setKeyboardShortcutsMode("always");
+  for (const mod of [{ metaKey: true }, { ctrlKey: true }]) {
+    for (const extra of [{ shiftKey: true }, { altKey: true }, { isComposing: true }]) {
+      assert.equal(dispatchShortcut("/", { ...mod, ...extra }).event.defaultPrevented, false);
+    }
+    const { handled, event } = dispatchShortcut("/", mod);
+    assert.equal(handled, true);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(useApp.getState().dialog, "shortcuts");
+    useApp.setState({ dialog: null });
+  }
+  assert.equal(dispatchShortcut("/", {}).handled, false);
+});
+
+test("shortcut help updates its inactive hint and links directly to General", async () => {
+  setKeyboardShortcutsMode("off");
+  await act(async () => root.render(h(KeyboardShortcutsDialog)));
+  const dialog = document.querySelector('[role="dialog"]')!;
+  assert.match(dialog.textContent!, /Keyboard shortcuts/);
+  assert.match(dialog.textContent!, /Global shortcuts are inactive/);
+  const keys = Array.from(dialog.querySelectorAll("kbd"), el => el.textContent);
+  assert.ok(keys.includes("Ctrl+/") || keys.includes("⌘/"));
+  for (const key of ["↑", "↓", "j", "k", ">", "Enter", "Esc"]) assert.ok(keys.includes(key));
+  await act(async () => setKeyboardShortcutsMode("always"));
+  assert.doesNotMatch(dialog.textContent!, /Global shortcuts are inactive/);
+  await act(async () => setKeyboardShortcutsMode("off"));
+  await act(async () => dialog.querySelector<HTMLButtonElement>("p button")!.click());
+  assert.equal(useApp.getState().dialog, "settings");
+  assert.equal(useApp.getState().settingsPane, "general");
 });

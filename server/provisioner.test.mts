@@ -662,3 +662,204 @@ test("provisioner re-links an existing project with a main thread and delivers i
   assert.equal(brief?.payload?.text, "First task");
   assert.deepEqual(logs, []);
 });
+
+test("launchMain syncs adopted instructions into a newly launched thread's child directory before delivering the brief", async () => {
+  const order: string[] = [];
+  const childDir = "/tmp/scratch/thread-child";
+  let current = bot({ projectId: "project-1", adopted: true, brief: "Start on turn 1" });
+  const client = {
+    call: async (tag: string, payload: any) => {
+      order.push(tag === "orchestration.dispatchCommand" ? `dispatch:${payload.type}` : tag);
+      if (tag === "orchestration.launchThread") return {};
+      if (tag === "orchestration.getThreadProjection") return { thread: { id: payload.threadId, worktreePath: childDir } };
+      return {};
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const synced: Array<{ threadId: string | null | undefined; worktreePath: string | null | undefined }> = [];
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await launchMain(client, current, {}, TEST_MODEL, saveBot, Date.now, async (syncedBot, worktreePath) => {
+    order.push(`sync:${worktreePath}`);
+    synced.push({ threadId: syncedBot.mainThreadId, worktreePath });
+  });
+
+  assert.equal(synced.length, 1);
+  assert.equal(synced[0].threadId, current.mainThreadId);
+  assert.equal(synced[0].worktreePath, childDir);
+  assert.deepEqual(order, [
+    "orchestration.launchThread",
+    "orchestration.getThreadProjection",
+    `sync:${childDir}`,
+    "dispatch:message.dispatch",
+  ]);
+});
+
+test("launchMain uses worktreePath directly from launchThread response when present without extra projection call", async () => {
+  const order: string[] = [];
+  const childDir = "/tmp/scratch/direct-child";
+  let current = bot({ projectId: "project-1", adopted: true, brief: "Hello" });
+  const client = {
+    call: async (tag: string, payload: any) => {
+      order.push(tag === "orchestration.dispatchCommand" ? `dispatch:${payload.type}` : tag);
+      if (tag === "orchestration.launchThread") return { thread: { id: payload.threadId, worktreePath: childDir } };
+      return {};
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await launchMain(client, current, {}, TEST_MODEL, saveBot, Date.now, async (_syncedBot, worktreePath) => {
+    order.push(`sync:${worktreePath}`);
+  });
+
+  assert.deepEqual(order, [
+    "orchestration.launchThread",
+    `sync:${childDir}`,
+    "dispatch:message.dispatch",
+  ]);
+});
+
+test("deliverBrief syncs adopted instructions before dispatching when resuming a pending brief on an existing thread", async () => {
+  const order: string[] = [];
+  const childDir = "/tmp/scratch/existing-child";
+  let current = bot({ projectId: "project-1", mainThreadId: "thread-1", adopted: true, pendingBrief: "Follow up" });
+  const client = {
+    call: async (tag: string, payload: any) => {
+      order.push(tag === "orchestration.dispatchCommand" ? `dispatch:${payload.type}` : tag);
+      if (tag === "orchestration.getThreadProjection") return { thread: { id: payload.threadId, worktreePath: childDir } };
+      return {};
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await deliverBrief(client, current, saveBot, async (_syncedBot, worktreePath) => {
+    order.push(`sync:${worktreePath}`);
+  });
+
+  assert.deepEqual(order, [
+    "orchestration.getThreadProjection",
+    `sync:${childDir}`,
+    "dispatch:message.dispatch",
+  ]);
+});
+
+test("launchMain keeps provisioningMain reserved when adopted instruction sync fails and replays cleanly once sync succeeds", async () => {
+  const childDir = "/tmp/scratch/retry-child";
+  let current = bot({ projectId: "project-1", adopted: true, brief: "Do turn 1" });
+  const launches: Array<{ commandId: string; threadId: string }> = [];
+  const dispatches: any[] = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      if (tag === "orchestration.launchThread") {
+        launches.push({ commandId: payload.commandId, threadId: payload.threadId });
+        return { thread: { id: payload.threadId, worktreePath: childDir } };
+      }
+      if (tag === "orchestration.getThreadProjection") return { thread: { id: payload.threadId, worktreePath: childDir } };
+      if (tag === "orchestration.dispatchCommand") { dispatches.push(payload); return {}; }
+      return {};
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await assert.rejects(
+    launchMain(client, current, {}, TEST_MODEL, saveBot, Date.now, async () => { throw new Error("child dir not ready yet"); }),
+    /child dir not ready yet/,
+  );
+  assert.equal(current.mainThreadId, undefined, "mainThreadId is not published until instructions are synced");
+  assert.ok(current.provisioningMain, "provisioningMain stays reserved so replay reuses the same command/thread IDs");
+  assert.equal(dispatches.length, 0, "brief is NOT dispatched when sync failed");
+
+  // Retry launchMain once sync succeeds: replays the same commandId/threadId, syncs, publishes mainThreadId, then dispatches brief.
+  let syncedPath: string | null | undefined;
+  await launchMain(client, current, {}, TEST_MODEL, saveBot, Date.now, async (_b, wt) => { syncedPath = wt; });
+  assert.equal(launches.length, 2);
+  assert.deepEqual(launches[0], launches[1], "replay uses the exact same threadId and commandId");
+  assert.equal(syncedPath, childDir);
+  assert.equal(current.mainThreadId, launches[0].threadId);
+  assert.equal(dispatches.length, 1);
+  assert.equal(current.brief, null);
+});
+
+test("deliverBrief refuses to dispatch when adopted thread workspace cannot be resolved", async () => {
+  let current = bot({ projectId: "project-1", mainThreadId: "thread-1", adopted: true, pendingBrief: "Do not fire blind" });
+  const dispatches: any[] = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      if (tag === "orchestration.getThreadProjection") throw new Error("temporary projection miss");
+      if (tag === "orchestration.dispatchCommand") dispatches.push(payload);
+      return {};
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await assert.rejects(
+    deliverBrief(client, current, saveBot, async () => {}),
+    /Could not resolve thread workspace directory/,
+  );
+  assert.equal(dispatches.length, 0);
+  assert.equal(owesBrief(current), true);
+});
+
+test("launchMain treats a valid thread projection omitting worktreePath as running in the project root", async () => {
+  let current = bot({ projectId: "project-1", adopted: true });
+  const synced: Array<string | null | undefined> = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      if (tag === "orchestration.launchThread") return {};
+      if (tag === "orchestration.getThreadProjection") return { thread: { id: payload.threadId, projectId: "project-1" } };
+      return {};
+    },
+    dispatch: async () => {},
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await launchMain(client, current, {}, TEST_MODEL, saveBot, Date.now, async (_b, wt) => { synced.push(wt); });
+  assert.deepEqual(synced, [null]);
+  assert.ok(current.mainThreadId);
+});
+
+test("launchMain refuses to overwrite a Bot's mainThreadId when failover bumps placementEpoch mid-flight (#558)", async (t) => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createMainBotRegistry } = await import("./main-bot.mts");
+
+  const botsRoot = await mkdtemp(join(tmpdir(), "threebot-prov-race-"));
+  t.after(() => rm(botsRoot, { recursive: true, force: true }));
+  await mkdir(join(botsRoot, "ops", ".bot"), { recursive: true });
+  await writeFile(join(botsRoot, "ops", ".bot", "bot.json"), JSON.stringify({
+    name: "Ops", primary: true, projectId: "proj-local", createdAt: "2026-01-01T00:00:00Z",
+  }));
+  const registry = createMainBotRegistry({ botsRoot });
+  const snapshot = (await registry.get("ops"))!;
+
+  // While T3 is launching the local thread, an incoming failover moves `ops` to `env-m5` at epoch 1!
+  const client = {
+    call: async (tag: string) => {
+      if (tag === "orchestration.launchThread") {
+        await registry.save("ops", {
+          activeEnvironmentId: "env-m5",
+          projectId: "proj-m5",
+          mainThreadId: "thread-m5",
+          placementEpoch: 1,
+        });
+      }
+      return {};
+    },
+    dispatch: async () => {},
+  } as any;
+
+  await assert.rejects(
+    launchMain(client, snapshot, {}, TEST_MODEL, (slug, patch, opts) => registry.save(slug, patch, opts)),
+    { status: 409 },
+  );
+  const after = (await registry.get("ops"))!;
+  assert.equal(after.activeEnvironmentId, "env-m5");
+  assert.equal(after.projectId, "proj-m5");
+  assert.equal(after.mainThreadId, "thread-m5");
+  assert.equal(after.placementEpoch, 1);
+});

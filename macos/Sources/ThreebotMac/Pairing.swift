@@ -66,7 +66,7 @@ extension AppDelegate {
                 webView.stopLoading()
                 let label = NSTextField(labelWithString: "Hosting stopped. Choose Threebot → Choose Server to start again.")
                 label.alignment = .center
-                window.contentView = label
+                show(label)
                 UserDefaults.standard.removeObject(forKey: "serverChoice")
             }
         }
@@ -126,7 +126,7 @@ extension AppDelegate {
         let loading = NSView()
         loading.addSubview(label)
         NSLayoutConstraint.activate([label.centerXAnchor.constraint(equalTo: loading.centerXAnchor), label.centerYAnchor.constraint(equalTo: loading.centerYAnchor)])
-        window.contentView = loading
+        show(loading)
         do {
             if let server {
                 _ = try await GatewayClient(origin: server).probe()
@@ -134,7 +134,7 @@ extension AppDelegate {
                 try await host.start(url: target)
             }
         } catch {
-            window.contentView = webView
+            show(webView)
             busy = false
             showProblem((error as? GatewayClient.Failure)?.message ?? error.localizedDescription, retry: server)
             return
@@ -163,8 +163,10 @@ extension AppDelegate {
         gateway = target
         gatewayReady = true
         signingIn = false
+        // The desktop flag names the gateway's origin, so it follows a server switch before the load.
+        installUserScripts()
         UserDefaults.standard.set(server?.url.absoluteString ?? "local", forKey: "serverChoice")
-        window.contentView = webView
+        show(webView)
         busy = false
         let initialURL: URL
         if let pending = pendingNotificationClick {
@@ -274,6 +276,7 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(stopHosting): return host.running && !busy
         case #selector(stopSharing): return host.sharing && !busy
         case #selector(pairPhone), #selector(chooseServer): return !busy
+        case #selector(openSettings): return gatewayReady && !busy
         case #selector(showLog): return FileManager.default.fileExists(atPath: host.log.path)
         default: break
         }

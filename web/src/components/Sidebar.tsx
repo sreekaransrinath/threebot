@@ -9,12 +9,15 @@ import { ActivityAvatar } from "./ActivityAvatar";
 import { Avatar } from "./Avatar";
 import { EmptyState } from "./EmptyState";
 import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
+import { ChatLimits } from "./ChatLimits";
+import { chatModelFrom } from "../lib/routineBasics";
+import { workspaceEnvironment } from "../lib/workspaceTransport";
 import { useUsageLowestRemaining } from "./useUsagePeak";
 import { lowestUsageDetailTitle, percentLeftText, type PercentLeftKeys } from "../lib/usageLabels";
 import { openUpdates, useUpdateNotice } from "./updates";
 import { optionalView } from "./optionalView";
 import { SidebarReminders } from "./SidebarReminders";
-import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openApps, openDialog, prefetchBotThread, saveSettings, select, setDetailsOpen, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openProjects, openWork } from "../store";
+import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botProject, defaultModel, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openApps, openDialog, prefetchBotThread, saveSettings, select, setDetailsOpen, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openProjects, openWork } from "../store";
 import { appendPrompt } from "../lib/chatDrafts";
 import { followBoard, isOpenTask, useBoard } from "../lib/projects";
 import { copyText } from "../lib/t3";
@@ -57,7 +60,15 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   const t = useT();
   const fileDrop = useSidebarFileDrop();
   const bots = useApp((s) => s.bots);
+  const homeInstanceId = useApp(s => {
+    if (!wide || quiet || s.settings?.showChatLimits !== true) return null;
+    const primary = Object.values(s.bots).find(bot => bot.primary && !bot.hidden && !archivedInT3(bot, s.projects));
+    if (!primary) return defaultModel(s)?.instanceId;
+    if (workspaceEnvironment(botMainThreadKey(primary))) return null;
+    return chatModelFrom(primary, mainThread(primary, s), botProject(primary, s))?.instanceId;
+  });
   const projects = useApp((s) => s.projects);
+  const homeScope = Object.values(bots).find((bot) => bot.primary && !bot.hidden && !archivedInT3(bot, projects))?.name;
   const threads = useApp((s) => s.threads);
   const previews = useApp((s) => s.previews);
   // A routine's quiet pass clears the ink dot once the notifier records it.
@@ -464,6 +475,11 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       {wide && attention === "below" && attentionButton}
       </ListFrame>
 
+      {homeInstanceId && (
+        <div className="px-3">
+          <ChatLimits instanceId={homeInstanceId} scope={homeScope ?? t("settings.models.defaultTitle")} />
+        </div>
+      )}
       <SidebarReminders large={wide} suppressed={quiet} />
       {/* With Projects too, a narrow phone wraps the toolbar onto a second line instead of squeezing any button below 44px. */}
       {wide ? <div className={clsx("mobile-home-toolbar flex shrink-0 items-center gap-3 px-4 py-3", projectsOn && "flex-wrap gap-y-2")}>

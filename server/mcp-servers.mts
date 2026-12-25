@@ -3,6 +3,7 @@
 // as a `sensitive` value (T3 moves it to its secret store), and every answer shows it only as `{ stored }`.
 // See docs/mcp.md for the T3 contract this follows.
 
+import { BROWSER_SERVER, isOurBrowserServer } from "./bot-mcp-t3.mts";
 import { McpVerifyError, verifyMcpServer as probeMcpServer, type VerifyServer, type VerifyValue } from "./mcp-verify.mts";
 import { safeMcpIcon } from "../shared/mcp-icon.mts";
 import { readSignInComplete, readSignInStart } from "../shared/mcp-sign-in.mts";
@@ -286,7 +287,8 @@ export function createMcpServers({ rpc, envRpc, mcpTool, directMachines, resolve
 /** The servers Threebot writes for each Bot itself: its own `bot` tools, and Executor's hosted apps (shown as Apps, never as an editable MCP row). */
 const isInternalBotMcp = (name: string, entry: T3Entry | undefined) =>
   (name === "bot" && entry?.transport?.type === "http" && typeof entry.transport.url === "string" && entry.transport.url.endsWith("/mcp/bot"))
-  || (name === "executor" && entry?.transport?.type === "http");
+  || (name === "executor" && entry?.transport?.type === "http")
+  || (name === BROWSER_SERVER && isOurBrowserServer(entry));
 const viewProjectServers = (servers: T3Servers = {}) =>
   viewServers(Object.fromEntries(Object.entries(servers).filter(([name, entry]) => !isInternalBotMcp(name, entry))));
 

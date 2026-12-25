@@ -5,13 +5,13 @@ import { X } from "lucide-react";
 import { api, type TelemetryStatus } from "../lib/api";
 import { rememberStatsAskedHere } from "../lib/statsReminder";
 import { toast } from "../store";
+import { useT } from "../i18n";
 import { Group, Row } from "./SettingsParts";
 import { Modal, Pill, Spinner, Switch } from "./ui";
 
 export const PRIVACY_URL = "https://github.com/swk-tools/threebot/blob/main/PRIVACY.md";
 /** The public charts built from opted-in installs' daily totals (no install IDs or model names). */
 export const PUBLIC_STATS_URL = "https://threebot.dev/stats/";
-export const TELEMETRY_TRUST_LINE = "Only Threebot version, OS, and token counts per model — never chats, prompts, or file names.";
 const SUMMARY = "Once a day, a random install ID, the Threebot, T3 Code and Node versions, your OS, install type, how many Bots and routines you have (in ranges), which features are on, and how many tokens your Bots used per model. Never messages, names, titles, files, Vault items, apps, emails or addresses.";
 
 function blockedText(blockedBy: TelemetryStatus["blockedBy"]) {
@@ -73,14 +73,15 @@ export function UsageStatsPane({ title }: { title?: string }) {
 const reminderAction = "grow rounded-lg px-1 text-[12px] font-medium text-fg hover:bg-hover active:bg-active aria-expanded:bg-active";
 
 /**
- * The one quiet stats question for installs that didn't answer it in the first-run wizard (updates from a
- * version without stats, or a wizard left early): a small card at the foot of the Bot list, never a modal
- * on launch. Share, No thanks and × all answer it for good; SidebarReminders decides when it shows.
+ * The one quiet stats question, asked once a Bot has answered: a small card at the foot of the Bot list,
+ * never a modal on launch and never during setup. Share, No thanks and × all answer it for good;
+ * SidebarReminders decides when it shows.
  */
 export function StatsReminder({ large = false, onDone }: { large?: boolean; onDone: () => void }) {
   const [details, setDetails] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [showing, setShowing] = useState(false);
+  const t = useT();
   const answer = (share: boolean) => {
     rememberStatsAskedHere();
     onDone();
@@ -90,20 +91,20 @@ export function StatsReminder({ large = false, onDone }: { large?: boolean; onDo
     <div
       className={clsx("stats-reminder mb-2 flex min-w-0 shrink-0 flex-col gap-1 rounded-xl border border-line bg-elevated/60 p-1", large ? "mx-4" : "mx-2")}
       role="note"
-      aria-label="Share anonymous usage stats"
+      aria-label={t("settings.usageStats.shareTitle")}
     >
       <div className="ps-1.5">
         <button
           type="button"
           onClick={() => answer(false)}
-          aria-label="No thanks"
-          title="No thanks"
+          aria-label={t("statsReminder.noThanks")}
+          title={t("statsReminder.noThanks")}
           className="float-end ms-1 grid place-items-center rounded-full text-muted hover:bg-hover hover:text-fg active:bg-active"
         >
           <X size={15} aria-hidden="true" />
         </button>
-        <p className="pt-1 text-[12.5px] font-medium leading-4 text-fg">Usage stats?</p>
-        <p className="mt-0.5 pe-1.5 text-[11.5px] leading-4 text-muted">{TELEMETRY_TRUST_LINE}</p>
+        <p className="pt-1 text-[12.5px] font-medium leading-4 text-fg">{t("statsReminder.title")}</p>
+        <p className="mt-0.5 pe-1.5 text-[11.5px] leading-4 text-muted">{t("statsReminder.trustLine")}</p>
       </div>
       <div className="flex flex-wrap gap-1 border-t border-line pt-1">
         <button
@@ -112,7 +113,7 @@ export function StatsReminder({ large = false, onDone }: { large?: boolean; onDo
           onClick={() => answer(true)}
           className={reminderAction}
         >
-          Share
+          {t("statsReminder.share")}
         </button>
         <button
           type="button"
@@ -121,26 +122,26 @@ export function StatsReminder({ large = false, onDone }: { large?: boolean; onDo
           onClick={() => setShowPreview((open) => !open)}
           className={reminderAction}
         >
-          {showPreview ? "Hide payload" : "Preview payload"}
+          {showPreview ? t("statsReminder.hidePayload") : t("statsReminder.previewPayload")}
         </button>
         <button
           type="button"
           onClick={() => setDetails(true)}
           className={reminderAction}
         >
-          Details
+          {t("common.details")}
         </button>
       </div>
       {showPreview && <div className="min-w-0 pt-1"><NextPing compact /></div>}
     </div>
-    {details && <Modal onClose={() => setDetails(false)} title="Share anonymous usage stats?" className="w-[min(520px,94vw)]">
+    {details && <Modal onClose={() => setDetails(false)} title={t("settings.usageStats.promptTitle")} className="w-[min(520px,94vw)]">
       <div className="px-5 pb-5">
-        <p className="text-[13.5px] text-muted">{SUMMARY}</p>
-        <p className="mt-2 text-[13px] text-muted">You can change this any time in Settings → General → Privacy. <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">Privacy details</a></p>
-        <div className="mt-4">{showing ? <NextPing /> : <p className="text-[13px] text-muted"><button type="button" className="underline underline-offset-2 hover:text-fg" onClick={() => setShowing(true)}>Preview payload</button>{" · "}<a href={PUBLIC_STATS_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-fg">Live stats</a></p>}</div>
+        <p className="text-[13.5px] text-muted">{t("statsReminder.summary")}</p>
+        <p className="mt-2 text-[13px] text-muted">{t("statsReminder.changeLater")} <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">{t("settings.usageStats.privacyDetails")}</a></p>
+        <div className="mt-4">{showing ? <NextPing /> : <p className="text-[13px] text-muted"><button type="button" className="underline underline-offset-2 hover:text-fg" onClick={() => setShowing(true)}>{t("statsReminder.previewPayload")}</button>{" · "}<a href={PUBLIC_STATS_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-fg">{t("settings.usageStats.liveStats")}</a></p>}</div>
         <div className="mt-5 flex justify-end gap-2">
-          <Pill variant="soft" onClick={() => answer(false)}>No thanks</Pill>
-          <Pill onClick={() => answer(true)}>Share</Pill>
+          <Pill variant="soft" onClick={() => answer(false)}>{t("statsReminder.noThanks")}</Pill>
+          <Pill onClick={() => answer(true)}>{t("statsReminder.share")}</Pill>
         </div>
       </div>
     </Modal>}

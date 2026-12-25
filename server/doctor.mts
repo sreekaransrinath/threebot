@@ -7,6 +7,7 @@ import path from "node:path";
 import { antigravityBridgeStatus } from "./harness-bridge.mts";
 import { run } from "./release.mts";
 import { lingerCommand, lingerState, serviceActiveState, serviceFile, serviceInstalled, serviceSupported, SYSTEM_UNIT_DIR, systemdRunning, type ServiceSpec } from "./service.mts";
+import { sandboxWarning } from "./sandbox.mts";
 import { findT3, isHeadless, isLoopbackT3Url, probeT3 } from "./t3-setup.mts";
 
 export type DoctorStatus = "ok" | "warn" | "fail" | "info";
@@ -47,6 +48,8 @@ export type DoctorFacts = {
   t3: { url: string; binary: string | null; loopback: boolean; reachable: boolean; version: string | null };
   access: { host: string; password: boolean; cfAccess: boolean; tailscale: boolean; tunnel: boolean; tunnelUrl: string | null; tunnelError: string | null };
   bridge: { path: string; exists: boolean; antigravity: boolean | null };
+  /** Set when THREEBOT_SANDBOX_* asks for a sandbox Threebot doesn't have. */
+  sandboxWarning?: string | null;
   headless: boolean;
   /** `user@host`-ish target for an SSH port forward, when this shell came in over SSH. */
   sshTarget: string | null;
@@ -242,12 +245,18 @@ export function evaluateDoctor(f: DoctorFacts): DoctorCheck[] {
     }
   }
 
-  // 7. MCP bridge (Antigravity and Pi reach Bot tools through it).
+  // 7. MCP bridge (Antigravity on older T3 / standalone CLI reaches Bot tools through it).
   {
-    const antigravity = f.bridge.antigravity === null ? "" : f.bridge.antigravity ? "; in Antigravity's global config" : "; not in Antigravity's global config (the gateway adds it to T3's Antigravity profiles itself)";
+    const antigravity = f.bridge.antigravity === null ? "" : f.bridge.antigravity ? "; in Antigravity's global config" : "; not in Antigravity's global config (T3 Code injects Bot tools directly when supported; older T3 uses the bridge automatically)";
     checks.push(f.bridge.exists
       ? { id: "bridge", title: "MCP bridge", status: "ok", summary: `${f.bridge.path}${antigravity}` }
       : { id: "bridge", title: "MCP bridge", status: "fail", summary: `Missing: ${f.bridge.path}`, fix: ["threebot update   # reinstall the current release"] });
+  }
+
+  // 8. A sandbox setting that protects nothing. Only shown when someone set one.
+  if (f.sandboxWarning) {
+    checks.push({ id: "sandbox", title: "Bot sandbox", status: "warn", summary: f.sandboxWarning,
+      fix: [`Remove THREEBOT_SANDBOX_* from ${path.join(f.home, ".env")}, then: threebot service restart`] });
   }
   return checks;
 }
@@ -365,6 +374,7 @@ export async function collectDoctorFacts(input: DoctorInput): Promise<DoctorFact
       tunnelError: typeof access.tunnel?.error === "string" ? access.tunnel.error : null,
     },
     bridge: { path: input.bridgePath, exists: existsSync(input.bridgePath), antigravity },
+    sandboxWarning: sandboxWarning(env),
     headless: isHeadless({ platform, env }) || Boolean(env.SSH_CONNECTION),
     sshTarget: sshTargetFrom(env, input.user),
     port: input.port,

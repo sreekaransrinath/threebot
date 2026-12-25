@@ -29,7 +29,7 @@ gateway, Bots and frontend as the browser. Native parts are kept to what the web
 - **Notifications**: native APNs push when the gateway has an APNs key (see
   [Push notifications](#push-notifications)). Otherwise Settings points to the Home Screen web app.
 
-Version 0.1.61, default bundle ID `dev.threebot.mobile` (set your own in `Config/Local.xcconfig`),
+Version 0.1.65, default bundle ID `dev.threebot.mobile` (set your own in `Config/Local.xcconfig`),
 iPhone, iOS 17 or later.
 
 ## Layout
@@ -61,6 +61,7 @@ mobile/ios/
       BotLink.swift        /?bot= links, current Bot, threebot:// links
       BotDirectory.swift   GET /api/bots contract, order, search
       WebPolicy.swift      what loads in the app, what leaves it, camera/mic, dialogs
+      ScriptDialog.swift   a page dialog's answer, given exactly once
       GatewayCookies.swift the Cookie header the page would send
       GatewayClient.swift  /api/session, /api/bots, avatars, /api/push/apns/* (no cookies kept, no redirects followed)
       PushNotifications.swift  token hex, APNs environment, notification links, on-screen view, push status

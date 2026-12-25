@@ -246,4 +246,5 @@ test("prepare_apple.sh stages every mobile/ios/project.yml input without copying
   const stagedMac = path.join(stage, "macOS");
   assert.ok(existsSync(path.join(stagedMac, "Sources", "NotificationParity.swift")), "ThreebotMacCore NotificationParity.swift must be staged into macOS/Sources");
   assert.ok(existsSync(path.join(stagedMac, "Sources", "NotificationTracker.swift")), "ThreebotMacCore NotificationTracker.swift must be staged into macOS/Sources");
+  assert.ok(existsSync(path.join(stagedMac, "Sources", "DesktopShell.swift")), "ThreebotMacCore DesktopShell.swift must be staged into macOS/Sources");
 });

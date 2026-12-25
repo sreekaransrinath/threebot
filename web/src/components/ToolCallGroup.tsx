@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -24,10 +24,22 @@ import {
   type ToolCallImage,
   type ToolCallSummary,
 } from "../lib/toolCalls";
+import { assetKey, assetSource } from "../lib/assetCopies";
+import type { ReadImage } from "../lib/readImages";
 import { copyText } from "../lib/t3";
-import { workspaceFilePath } from "../lib/workspaceLinks";
-import { useOpenImage, type ViewerImage } from "./ImageViewer";
+import { keptAssets } from "../lib/threadCache";
+import { workspaceAssetUrl } from "../lib/workspaceAssets";
+import { hostMediaPath, workspaceFilePath, type LibraryResource } from "../lib/workspaceLinks";
+import { workspaceEnvironment } from "../lib/workspaceTransport";
+import { assetUrl, machineSigns, useApp } from "../store";
+import { useT } from "../i18n";
+import { useSeen } from "./FileCard";
+import { MessageImages, useOpenImage, type ViewerImage } from "./ImageViewer";
+import { useCanSign } from "./WorkspaceResource";
 import "./ToolCallGroup.css";
+
+// The chat builds its tool rows with this parser; both load together, once tool activity or a read picture shows.
+export { toToolCallSummary } from "../lib/toolCalls";
 
 const DIFF_PREVIEW_LIMIT = 80;
 
@@ -39,7 +51,13 @@ export type ToolCallGroupEntry = {
   calls: ToolCallSummary[];
 };
 
-export type ToolImageResolver = (image: Exclude<ToolCallImage, { kind: "url" }>) => Promise<string>;
+type ResolvableImage = Exclude<ToolCallImage, { kind: "url" }>;
+
+/**
+ * Gives a tool image its source. `allowed` is asked again after each wait (see `assetSource`). `threadId`: whose
+ * machine signs the images, so an open row asks again once it can; none means this machine.
+ */
+export type ToolImageResolver = ((image: ResolvableImage, allowed?: () => boolean) => Promise<string>) & { threadId?: string };
 
 function CategoryIcon({ category, failed }: { category: ToolCallCategory; failed: boolean }) {
   if (failed) return <AlertCircle size={14} aria-hidden="true" />;
@@ -179,10 +197,13 @@ function ToolMetadata({ call }: { call: ToolCallSummary }) {
   );
 }
 
+type FileImage = Extract<ToolCallImage, { path: string }>;
+const imageFilePath = (kind: FileImage["kind"], path: string) => (kind === "host" ? hostMediaPath(path) : workspaceFilePath(path));
+
 function isRenderableImage(image: ToolCallImage): boolean {
   if (image.kind === "url") return safeImageSrc(image.src) !== null;
-  if (image.kind === "workspace") return workspaceFilePath(image.path) !== null;
-  return Boolean(image.itemId);
+  if (image.kind === "tool-output") return Boolean(image.itemId);
+  return imageFilePath(image.kind, image.path) !== null;
 }
 
 function DirectImageThumb({ src, alt }: { src: string; alt: string }) {
@@ -210,7 +231,7 @@ function DirectImageThumb({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpeg|gif|webp|avif)$/;
+const RASTER_IMAGE_MIME_RE = /^image\/(?:a?png|jpeg|gif|webp|avif)$/;
 const MAX_RESOLVED_IMAGE_BYTES = 16 * 1024 * 1024;
 const CANONICAL_ASSET_URL_RE =
   /^(?:\/api\/file-snapshots\/[a-f0-9]{64}\/[^/?#\\]+|\/api\/workspace-file(?:\/[^?#\\]+)?|\/api\/bots\/[^/?#\\]+\/file(?:\/[^?#\\]+)?|\/t3(?:\/environments\/[^/?#\\]+)?\/(?:api\/assets|assets|attachments)\/[^?#\\]+)(?:\?[^#\\]*)?$/i;
@@ -226,21 +247,45 @@ export function isCanonicalAssetUrl(url: string): boolean {
   return CANONICAL_ASSET_URL_RE.test(url);
 }
 
+/** The T3 resource of a file a tool named: a workspace file, or one elsewhere on the thread's own machine. */
+const fileResource = ({ kind, path }: { kind: "workspace" | "host"; path: string }, threadId: string) =>
+  ({ _tag: kind === "host" ? "media-file" : "workspace-file", threadId, path }) as const satisfies LibraryResource;
+
+const imageResource = (image: ResolvableImage, threadId: string) =>
+  image.kind === "tool-output" ? { _tag: "tool-output-image", threadId, itemId: image.itemId, index: image.index } as const : fileResource(image, threadId);
+
+/** Signs a conversation's tool images on its own machine, or draws the copy this device kept. */
+export const toolImageResolver = (threadId: string): ToolImageResolver => Object.assign(async (image: ResolvableImage, allowed?: () => boolean) => {
+  const resource = imageResource(image, threadId);
+  return assetSource(
+    async () => {
+      const signed = await (resource._tag === "tool-output-image" ? assetUrl(resource) : workspaceAssetUrl(resource));
+      if (!isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
+      return signed;
+    },
+    assetKey(resource, threadId),
+    { owner: `view:${threadId}`, allowed },
+  );
+}, { threadId });
+
 /**
  * Resolves a thumbnail source without letting the browser follow HTTP redirects:
  * - Raster `data:image/(png|jpeg|jpg|gif|webp|avif);base64,...` URIs render directly.
  * - Trusted same-origin `blob:` URLs from `assetCopies` offline cache render directly without revoking shared handles.
  * - Canonical local asset URLs are fetched with `redirect: "error"`, checked for raster MIME type,
- *   and converted to a same-origin `blob:` object URL that the caller revokes on unmount.
+ *   and converted to a same-origin `blob:` object URL that the caller revokes on unmount. Not when
+ *   its machine stopped signing meanwhile (`allowed`).
  */
 async function loadSafeResolvedImage(
   source: string,
   signal: AbortSignal,
+  allowed: () => boolean,
 ): Promise<{ url: string; revoke: boolean }> {
   const safeData = safeImageSrc(source);
   if (safeData) return { url: safeData, revoke: false };
   if (source.startsWith("blob:")) return { url: source, revoke: false };
   if (!isCanonicalAssetUrl(source)) throw new Error("Non-canonical asset URL rejected");
+  if (!allowed()) throw new Error("This machine can't sign files now");
 
   const response = await fetch(source, {
     credentials: "same-origin",
@@ -261,30 +306,45 @@ async function loadSafeResolvedImage(
   return { url: URL.createObjectURL(safeBlob), revoke: true };
 }
 
+/**
+ * Loads the picture `key` names. Once drawn it stays, whether or not its machine goes on signing; one that
+ * isn't drawn is tried again when that changes.
+ */
 function useSafeResolvedImage(
-  enabled: boolean,
-  resolve: () => Promise<string>,
-  deps: readonly unknown[],
+  image: ResolvableImage | null,
+  key: string,
+  resolveImage: ToolImageResolver | undefined,
 ): { url: string | null; failed: boolean; markFailed: () => void } {
+  const threadId = resolveImage?.threadId ?? null;
+  const signs = useCanSign(threadId);
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const enabled = Boolean(image && resolveImage);
+  /** The picture on screen, with the object URL to revoke when it goes. */
+  const shown = useRef<{ key: string; resolveImage: unknown; ownedUrl: string | null } | null>(null);
+  const drop = useCallback(() => {
+    if (shown.current?.ownedUrl) URL.revokeObjectURL(shown.current.ownedUrl);
+    shown.current = null;
+  }, []);
 
   useEffect(() => {
+    if (shown.current?.key === key && shown.current.resolveImage === resolveImage) return;
+    drop();
     setUrl(null);
     setFailed(false);
-    if (!enabled) return;
+    if (!image || !resolveImage) return;
     let live = true;
-    let ownedUrl: string | null = null;
     const controller = new AbortController();
+    const allowed = () => live && machineSigns(workspaceEnvironment(threadId));
 
-    resolve()
-      .then((source) => loadSafeResolvedImage(source, controller.signal))
+    resolveImage(image, allowed)
+      .then((source) => loadSafeResolvedImage(source, controller.signal, allowed))
       .then(({ url: resolvedUrl, revoke }) => {
         if (!live) {
           if (revoke) URL.revokeObjectURL(resolvedUrl);
           return;
         }
-        if (revoke) ownedUrl = resolvedUrl;
+        shown.current = { key, resolveImage, ownedUrl: revoke ? resolvedUrl : null };
         setUrl(resolvedUrl);
       })
       .catch(() => {
@@ -294,44 +354,45 @@ function useSafeResolvedImage(
     return () => {
       live = false;
       controller.abort();
-      if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
+    // `key` stands for `image`, which may be a new object on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, ...deps]);
+  }, [enabled, key, resolveImage, signs]);
+  useEffect(() => drop, [drop]);
 
-  return { url, failed, markFailed: () => setFailed(true) };
+  return { url, failed, markFailed: () => { drop(); setFailed(true); } };
 }
 
-function WorkspaceImageThumb({
+/** An image file: in the workspace, or (`host`) elsewhere on the Bot's machine, which no file sheet opens. */
+function FileImageThumb({
+  kind,
   path,
   alt,
   onOpenFile,
   resolveImage,
-}: {
-  path: string;
-  alt: string;
+}: FileImage & {
   onOpenFile?: (path: string) => void;
   resolveImage?: ToolImageResolver;
 }) {
-  const safePath = workspaceFilePath(path);
+  const safePath = imageFilePath(kind, path);
   const { url, failed, markFailed } = useSafeResolvedImage(
-    Boolean(safePath && resolveImage),
-    () => resolveImage!({ kind: "workspace", path: safePath!, alt }),
-    [safePath, alt, resolveImage],
+    safePath ? { kind, path: safePath, alt } : null,
+    `${kind}:${safePath}`,
+    resolveImage,
   );
 
   const viewerImage: ViewerImage | null = useMemo(
     () =>
       url && safePath
-        ? { key: `tool-workspace:${safePath}`, alt, name: safePath.split("/").at(-1) ?? alt, src: url }
+        ? { key: `tool-${kind}:${safePath}`, alt, name: safePath.split(/[\\/]/).at(-1) ?? alt, src: url }
         : null,
-    [safePath, alt, url],
+    [kind, safePath, alt, url],
   );
   const { ref, open, viewer } = useOpenImage(viewerImage);
 
   if (!safePath) return null;
   if (!url || failed) {
-    return onOpenFile ? (
+    return onOpenFile && kind === "workspace" ? (
       <button
         type="button"
         className="tool-image-chip"
@@ -377,9 +438,9 @@ function ToolOutputImageThumb({
   resolveImage?: ToolImageResolver;
 }) {
   const { url, failed, markFailed } = useSafeResolvedImage(
-    Boolean(resolveImage),
-    () => resolveImage!({ kind: "tool-output", itemId, index, alt }),
-    [itemId, index, alt, resolveImage],
+    { kind: "tool-output", itemId, index, alt },
+    `tool-output:${index}:${itemId}`,
+    resolveImage,
   );
 
   const viewerImage: ViewerImage | null = useMemo(
@@ -428,10 +489,11 @@ function ToolImageGallery({
     <div className="tool-images" aria-label="Tool images">
       {valid.map((image, index) => {
         if (image.kind === "url") return <DirectImageThumb key={`url-${index}`} src={image.src} alt={image.alt} />;
-        if (image.kind === "workspace") {
+        if (image.kind !== "tool-output") {
           return (
-            <WorkspaceImageThumb
-              key={`ws-${image.path}`}
+            <FileImageThumb
+              key={`${image.kind}-${image.path}`}
+              kind={image.kind}
               path={image.path}
               alt={image.alt}
               onOpenFile={onOpenFile}
@@ -635,11 +697,14 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   entry,
   onOpenFile,
   resolveImage,
+  hydrated = false,
 }: {
   entry: ToolCallGroupEntry;
   threadId?: string | null;
   onOpenFile?: (path: string) => void;
   resolveImage?: ToolImageResolver;
+  /** True when hydrating an already-painted placeholder slot, to omit the opacity-0 entrance animation. */
+  hydrated?: boolean;
 }) {
   const ordered = useMemo(() => orderToolCallsErrorsFirst(entry.calls), [entry.calls]);
   const failedCalls = useMemo(() => ordered.filter((call) => call.status === "failed"), [ordered]);
@@ -667,12 +732,13 @@ export const ToolCallGroup = memo(function ToolCallGroup({
 
   const primaryCategory = ordered[0].category;
   const mixedCategories = ordered.some((call) => call.category !== primaryCategory);
+  const showMixedErrorSurface = hasErrors && !errorsOnly;
   const showCompleted = expanded && completedCalls.length > 0;
-  const showErrorsOnlyList = errorsOnly && expanded;
+  const showFailedInList = expanded && hasErrors && !showMixedErrorSurface;
 
   return (
     <section
-      className="tool-call-group fade-up"
+      className={hydrated ? "tool-call-group" : "tool-call-group fade-up"}
       data-tool-group={entry.id}
       data-tool-group-status={hasErrors ? "error" : "ok"}
       aria-label={hasErrors ? `${summary}, ${failedCalls.length} failed` : summary}
@@ -709,7 +775,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({
       </button>
 
       {/* Mixed group: errors surface first, visibly expanded even while completed steps stay collapsed. */}
-      {hasErrors && !errorsOnly && (
+      {showMixedErrorSurface && (
         <div className="tool-error-surface" data-tool-error-surface="true">
           {failedCalls.map((call) => (
             <ToolCallRow
@@ -723,10 +789,10 @@ export const ToolCallGroup = memo(function ToolCallGroup({
         </div>
       )}
 
-      {/* Controlled expandable region for completed steps (or errors-only groups). */}
-      {(showCompleted || showErrorsOnlyList) && (
+      {/* Controlled expandable region for completed steps (or errors-only / placeholder-hydrated groups). */}
+      {(showCompleted || showFailedInList) && (
         <div id={listId} className="tool-group-list">
-          {showErrorsOnlyList &&
+          {showFailedInList &&
             failedCalls.map((call) => (
               <ToolCallRow
                 key={call.id}
@@ -751,3 +817,115 @@ export const ToolCallGroup = memo(function ToolCallGroup({
     </section>
   );
 });
+
+/** Tiles in a folded strip: one row. */
+const STRIP_TILES = 4;
+
+function ReadImageTile({ image, threadId, load, resolveImage, hidden, onExpand, onFail, onDraw }: {
+  image: ReadImage;
+  threadId: string;
+  load: boolean;
+  resolveImage: ToolImageResolver;
+  /** Pictures the folded strip leaves out, counted on its last tile; 0 opens the picture. */
+  hidden: number;
+  onExpand: () => void;
+  onFail: (key: string) => void;
+  onDraw: (key: string, drawn: boolean) => void;
+}) {
+  const t = useT();
+  const { url, failed, markFailed } = useSafeResolvedImage(load ? image : null, image.key, resolveImage);
+  useEffect(() => { if (failed) onFail(image.key); }, [failed, image.key, onFail]);
+  const drawn = Boolean(url) && !failed;
+  useEffect(() => {
+    if (!drawn) return;
+    onDraw(image.key, true);
+    return () => onDraw(image.key, false);
+  }, [drawn, image.key, onDraw]);
+  const viewerImage: ViewerImage | null = url
+    ? { key: `read:${image.key}`, alt: image.alt, name: image.alt, src: url, ...(image.kind === "tool-output" ? {} : { resource: fileResource(image, threadId) }) }
+    : null;
+  const { ref, open, viewer } = useOpenImage(viewerImage);
+  return (
+    <>
+      <button
+        type="button"
+        ref={ref}
+        data-read-image={image.key}
+        className="relative aspect-square min-w-0 overflow-hidden rounded-[12px] bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        aria-label={hidden ? t("chat.media.image.showMore", { count: hidden }) : t("chat.media.image.open", { name: image.alt })}
+        title={hidden ? undefined : image.alt}
+        aria-busy={!url || undefined}
+        disabled={!url && !hidden}
+        onClick={hidden ? onExpand : open}
+      >
+        {url && <img src={url} alt={image.alt} draggable={false} className="h-full w-full object-cover" onError={markFailed} />}
+        {hidden > 0 && <span aria-hidden="true" className="absolute inset-0 grid place-items-center bg-black/45 text-[22px] font-semibold text-white">+{hidden}</span>}
+      </button>
+      {viewer}
+    </>
+  );
+}
+
+/**
+ * The pictures a Bot read from files, for a chat that hides its tool activity: one row of thumbnails, the
+ * rest folded under the last. They load as they near the screen. One that can't be drawn (deleted since,
+ * or not a picture after all) leaves the strip, as the hidden call it came from; a reconnect tries it again,
+ * and so does its machine starting to sign files. While that machine can't, the strip is only what is on
+ * screen already and the copies this device kept, and nothing at all when there are none.
+ */
+export function ReadImageStrip({ images, threadId }: { images: readonly ReadImage[]; threadId: string }) {
+  const offline = useApp((s) => s.offline);
+  const signs = useCanSign(threadId);
+  const [expanded, setExpanded] = useState(false);
+  const [failed, setFailed] = useState<readonly string[]>([]);
+  useEffect(() => setFailed((keys) => (keys.length ? [] : keys)), [offline, signs]);
+  const onFail = useCallback((key: string) => setFailed((keys) => [...keys, key]), []);
+  const onExpand = useCallback(() => setExpanded(true), []);
+  const [drawn, setDrawn] = useState<readonly string[]>([]);
+  const onDraw = useCallback((key: string, on: boolean) => setDrawn((keys) => on ? [...keys, key] : keys.filter((other) => other !== key)), []);
+  const assets = images.map((image) => assetKey(imageResource(image, threadId), threadId) ?? "");
+  /** The copies this device has, while the machine can't sign. Null until they are looked up after it stopped: the row stays as it was. */
+  const [kept, setKept] = useState<ReadonlySet<string> | null>(() => (signs ? null : new Set()));
+  const lookup = JSON.stringify(assets);
+  useEffect(() => {
+    if (signs) { setKept(null); return; }
+    let live = true;
+    void keptAssets(JSON.parse(lookup) as string[]).then((keys) => { if (live) setKept(keys); });
+    return () => { live = false; };
+  }, [signs, lookup]);
+  const drawable = images.filter(({ key }, index) => !failed.includes(key) && (signs || !kept || kept.has(assets[index]) || drawn.includes(key)));
+  return drawable.length ? <ReadImageGrid images={drawable} threadId={threadId} folded={!expanded && drawable.length > STRIP_TILES} onExpand={onExpand} onFail={onFail} onDraw={onDraw} /> : null;
+}
+
+/** Apart from the strip, so that it watches for the screen from the moment there is something to show. */
+function ReadImageGrid({ images, threadId, folded, onExpand, onFail, onDraw }: {
+  images: readonly ReadImage[];
+  threadId: string;
+  folded: boolean;
+  onExpand: () => void;
+  onFail: (key: string) => void;
+  onDraw: (key: string, drawn: boolean) => void;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+  const seen = useSeen(strip);
+  const resolveImage = useMemo(() => toolImageResolver(threadId), [threadId]);
+  return (
+    <MessageImages>
+      <div ref={strip} className="my-1.5 grid w-full max-w-[440px] grid-cols-4 gap-1.5">
+        {(folded ? images.slice(0, STRIP_TILES) : images).map((image, index) => (
+          <ReadImageTile
+            key={image.key}
+            image={image}
+            threadId={threadId}
+            load={seen}
+            resolveImage={resolveImage}
+            hidden={folded && index === STRIP_TILES - 1 ? images.length - STRIP_TILES : 0}
+            onExpand={onExpand}
+            onFail={onFail}
+            onDraw={onDraw}
+          />
+        ))}
+      </div>
+    </MessageImages>
+  );
+}

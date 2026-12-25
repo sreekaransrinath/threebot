@@ -49,6 +49,29 @@ export function errorBody(err: unknown): { error: string; code?: string; targetE
   };
 }
 
+/**
+ * Answers a request whose handler threw, and logs it. A 4xx `HttpError` is an expected refusal (say, an
+ * environment this machine can't reach yet): one line, without a stack, so a client retrying it doesn't
+ * fill the log. A 5xx or anything without a status is a fault, logged with its full stack.
+ */
+export function sendRequestError(
+  req: Pick<IncomingMessage, "method">,
+  res: ServerResponse,
+  requestPath: string,
+  err: unknown,
+  log: Pick<Console, "warn" | "error"> = console,
+) {
+  const status = (err as HttpError | null)?.status;
+  const expected = typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500;
+  if (expected) log.warn(req.method, requestPath, status, String((err as Error).message ?? "").replace(/\s+/gu, " ").trim().slice(0, 500));
+  else log.error(req.method, requestPath, err);
+  if (!res.headersSent) {
+    send(res, status ?? 500, errorBody(err));
+  } else {
+    res.end();
+  }
+}
+
 /** A Bot's notification image: its PNG, or 404 when a photo has no monochrome badge. */
 export async function sendBotImage(res: ServerResponse, image: Promise<Buffer | { png: Buffer; fallback: boolean }>) {
   try {
@@ -144,7 +167,7 @@ export type StaticTransforms = {
 const FILE_LIKE = /(^|\/)[^/]*\.[A-Za-z0-9]{1,12}$/;
 
 /** Create the gateway's static file server with brotli/gzip caching and video range support. */
-export function createStaticServer(staticDir: string, transforms: StaticTransforms = {}) {
+export function createStaticServer(staticDir: string, transforms: StaticTransforms = {}, fallbackAssetsDir?: string | null) {
   // Encoded bodies are rebuild-stable: the key carries the mtime and size, so a new build misses.
   const staticCompression = createCompressionCache();
   const indexFile = path.join(staticDir, "index.html");
@@ -157,6 +180,13 @@ export function createStaticServer(staticDir: string, transforms: StaticTransfor
     let file = path.join(staticDir, /^\/welcome\/?$/.test(safePosix) ? "welcome/index.html" : safe);
     if (!file.startsWith(staticDir)) return send(res, 403, "forbidden");
     let stat = await fs.stat(file).catch(() => null);
+    // A page from the previous release still asks for its hashed chunks after an update. Keep them
+    // reachable from the previous version's build for one release, so an open app finishes loading.
+    if ((!stat || stat.isDirectory()) && fallbackAssetsDir && safePosix.startsWith("/assets/")) {
+      const fallback = path.join(fallbackAssetsDir, safePosix);
+      const fallbackStat = fallback.startsWith(fallbackAssetsDir) ? await fs.stat(fallback).catch(() => null) : null;
+      if (fallbackStat?.isFile()) { file = fallback; stat = fallbackStat; }
+    }
     if (!stat || stat.isDirectory()) {
       // The app is a single page, so a path that names no asset is a route. A path that names a file
       // is not: answering a missing one with the shell put the app inside itself when a page's own

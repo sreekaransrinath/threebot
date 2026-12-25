@@ -273,6 +273,12 @@ public struct PushView: Equatable, Sendable {
         let target: String? = room.map { "room:\($0)" } ?? thread.map { "thread:\($0)" } ?? bot.map { "bot:\($0)" }
         return target != nil && target == key && userInfo["kind"] as? String != "resolved"
     }
+
+    /// Whether a notification is about what this view shows on the gateway whose key is `originHash`.
+    /// Two gateways can each have a Bot with the same slug, so the notice must belong to this one.
+    public func shows(_ userInfo: [AnyHashable: Any], forOriginHash originHash: String?) -> Bool {
+        NotificationLink.belongs(userInfo, toOriginHash: originHash) && shows(userInfo)
+    }
 }
 
 /// The Notifications section's state, gathered from iOS, the gateway and the last request.

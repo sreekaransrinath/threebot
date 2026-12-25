@@ -68,6 +68,10 @@ Give the bundle the identifier `tools.swk.threebot` and an ad-hoc signature. Use
   All gateway cookies, HTTP APIs and WebSockets use the same site.
 - Provide standard Edit menu shortcuts, Reload, Zoom In, Zoom Out, Actual Size,
   and a native Window menu. Zoom is optional display scaling, not a redesign.
+  Threebot > Settings... (Cmd+,) opens the page's Settings through a
+  `threebot:settings` window event. A document-start script sets
+  `window.__threebotDesktop` on the gateway's own origin only, so the page's
+  keyboard shortcuts treat the window as an installed app.
 - Keep same-origin navigation inside the webview. Open user-activated external
   http/https and mailto links in the default browser. Handle target=_blank
   same-origin links and blob downloads without losing the main app window.
