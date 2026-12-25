@@ -4,7 +4,7 @@ Threebot runs on your own computer and keeps your Bots, chats, files and Vault t
 
 ## Usage stats
 
-**Off by default.** Threebot asks once: new installs on the last step of setup (the switch starts off), and other installs with a small card at the foot of the Bot list after a Bot first answers (**Share**, or × for no). Both places include an inline **Preview payload** toggle so you can inspect the exact JSON before opting in. Change it any time in **Settings → General → Privacy**, which also shows the exact JSON of the next ping (**See what's sent**) and when the last one went out.
+**Off by default.** Threebot asks once, with a small card at the foot of the Bot list once a Bot first answers or you add a routine of your own (**Share**, or × for no). It has an inline **Preview payload** toggle so you can inspect the exact JSON before opting in, and its **Details** dialog links the live public charts. Change it any time in **Settings → General → Privacy**, which also shows the exact JSON of the next ping (**See what's sent**) and when the last one went out.
 
 **Forced off** when the computer running Threebot sets `DO_NOT_TRACK=1` or `THREEBOT_TELEMETRY=0`, whatever the setting says.
 
